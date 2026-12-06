@@ -1,0 +1,79 @@
+{
+  "macro_genres": {
+    "Ciencia Ficción": [
+      "science fiction", "sci-fi", "scifi", "ciencia ficcion", "ciencia ficción",
+      "cyberpunk", "space opera", "dystopia", "dystopian", "distopia", "distopía",
+      "speculative fiction", "post-apocalyptic", "time travel", "first contact",
+      "hard science fiction", "hard sci-fi", "antimemetics", "alien"
+    ],
+    "Terror y Horror Cósmico": [
+      "horror", "terror", "cosmic horror", "lovecraftian", "gothic", "gotico", "gótico",
+      "supernatural", "occult", "ghost", "haunted", "macabre", "weird fiction",
+      "dark fiction", "psychological horror", "folk horror", "vampires", "demon"
+    ],
+    "Fantasía": [
+      "fantasy", "fantasia", "fantasía", "epic fantasy", "high fantasy", "dark fantasy",
+      "urban fantasy", "magical realism", "realismo magico", "realismo mágico",
+      "fantastico", "fantástico", "cosmere", "sword and sorcery", "mythology", "fairy"
+    ],
+    "Filosofía": [
+      "philosophy", "filosofia", "filosofía", "filosofía y humanismo", "ethics", "etica", "ética",
+      "metaphysics", "epistemology", "existentialism", "stoicism", "logic", "logica", "lógica",
+      "free will", "aesthetics", "phenomenology", "ontologia", "ontology"
+    ],
+    "Psicología y Ciencia Cognitiva": [
+      "psychology", "psicologia", "psicología", "cognitive science", "behaviorism",
+      "conductismo", "neuroscience", "neurociencia", "consciousness", "conciencia",
+      "psychiatry", "psiquiatria", "mental health", "mind", "perception", "psychotherapy",
+      "behavioral", "linguistics", "lingüística", "linguistica", "language"
+    ],
+    "Ciencia y Divulgación": [
+      "science", "ciencia", "biology", "biologia", "biología", "evolution", "evolucion", "evolución",
+      "genetics", "genetica", "genética", "physics", "fisica", "física", "astronomy", "cosmology",
+      "mathematics", "matematicas", "artificial intelligence", "computer science", "popular science",
+      "divulgacion", "divulgación", "medicine", "nature", "natural history", "anthropology", "antropologia"
+    ],
+    "Política, Economía y Sociedad": [
+      "politics", "politica", "política", "political science", "marxism", "marxismo",
+      "capitalism", "capitalismo", "economics", "economia", "economía", "sociology", "sociologia",
+      "ciencias sociales", "social science", "feminism", "feminismo", "activism", "animal rights",
+      "cultural criticism", "society", "current affairs", "essay", "ensayo"
+    ],
+    "Historia y Memorias": [
+      "history", "historia", "memoir", "memorias", "biography", "biografia", "autobiography",
+      "historical", "war", "guerra", "world history", "spanish history", "non-fiction history"
+    ],
+    "Thriller, Misterio y Policiaca": [
+      "thriller", "mystery", "misterio", "crime", "crimen", "detective", "suspense",
+      "noir", "policiaca", "policíaca", "police procedural", "espionage", "murder"
+    ],
+    "Clásicos y Literatura Universal": [
+      "classics", "clasicos", "clásicos", "classic literature", "19th century", "russian literature",
+      "spanish classics", "modernist", "world literature", "victorian"
+    ],
+    "Ficción Literaria y Contemporánea": [
+      "literary fiction", "fiction", "ficcion", "ficción", "novela", "novel", "general fiction",
+      "contemporary", "contemporanea", "coming of age", "drama", "literatura", "española",
+      "historical fiction", "ficcion historica", "humorous", "satire", "romance", "family"
+    ],
+    "Relatos y Cuentos": [
+      "short stories", "relato", "relatos", "cuentos", "anthology", "antologia", "stories"
+    ]
+  },
+  "non_fiction_genres": [
+    "Filosofía",
+    "Psicología y Ciencia Cognitiva",
+    "Ciencia y Divulgación",
+    "Política, Economía y Sociedad",
+    "Historia y Memorias"
+  ],
+  "fiction_genres": [
+    "Ciencia Ficción",
+    "Terror y Horror Cósmico",
+    "Fantasía",
+    "Thriller, Misterio y Policiaca",
+    "Clásicos y Literatura Universal",
+    "Ficción Literaria y Contemporánea",
+    "Relatos y Cuentos"
+  ]
+}

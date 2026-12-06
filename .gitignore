@@ -1,0 +1,17 @@
+# Secretos y configuración personal
+config/secrets.json
+config/manual_matches.json
+.env
+
+# Datos personales y cachés generadas
+data/
+vault/
+assets/covers/
+cache/
+
+# Python y sistema
+__pycache__/
+*.py[cod]
+*.tmp
+.DS_Store
+Thumbs.db

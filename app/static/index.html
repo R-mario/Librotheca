@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="ink">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mi Libroteca — Biblioteca Personal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="brand-home" role="button" tabindex="0">
+        <div class="brand-title">Mi Libroteca</div>
+        <div class="brand-sub" id="brand-sub">Cargando biblioteca…</div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Vistas principales">
+        <button class="nav-tab active" data-view="library" role="tab" aria-selected="true">Biblioteca</button>
+        <button class="nav-tab" data-view="discover" role="tab" aria-selected="false">Recomendaciones</button>
+        <button class="nav-tab" data-view="quotes" role="tab" aria-selected="false">Citas</button>
+        <button class="nav-tab" data-view="analytics" role="tab" aria-selected="false">Estadísticas</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn-ghost btn-sm" id="btn-cmd-open" title="Búsqueda rápida global (Ctrl+K)">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="7.25" cy="7.25" r="4.75" />
+            <path d="m13.5 13.5-2.9-2.9" />
+          </svg>
+          <kbd class="kbd-hint">Ctrl K</kbd>
+        </button>
+        <button type="button" class="btn-ghost btn-sm" id="btn-pipeline-open" title="Actualizar fuentes locales y externas">
+          <span class="btn-label">Actualizar</span>
+        </button>
+        <button type="button" class="btn-ghost btn-sm" id="btn-hc-pull" title="Comparar y sincronizar con Hardcover">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+          </svg>
+          <span class="btn-label">Hardcover</span>
+        </button>
+        <span class="readonly-pill hidden" id="readonly-badge" title="Modo solo lectura">Solo lectura</span>
+        <button type="button" class="btn-ghost btn-sm hidden" id="btn-auth-action" title="Acceso de administrador">
+          <svg class="ico" id="ico-auth-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.5" />
+            <path d="M5.5 7.25V5a2.5 2.5 0 0 1 5 0v2.25" />
+          </svg>
+          <span class="btn-label" id="btn-auth-label">Admin</span>
+        </button>
+        <button type="button" class="theme-switch" id="theme-toggle" title="Alternar entre Tinta y Papel" aria-label="Alternar entre modo Tinta y modo Papel">
+          <span class="theme-opt theme-opt-ink">
+            <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.25 4.25 7.4a4.25 4.25 0 1 0 7.5 0L8 2.25Z" />
+            </svg>
+            <span class="theme-opt-label">Tinta</span>
+          </span>
+          <span class="theme-opt theme-opt-paper">
+            <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 2.5h5.5L12.5 5.5v8h-8.5v-11Z" />
+              <path d="M9.5 2.5v3h3" />
+            </svg>
+            <span class="theme-opt-label">Papel</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== VISTA 1: BIBLIOTECA ==================== -->
+    <section id="view-library" class="view active">
+      <div class="kpi-strip" id="library-kpis" aria-label="Resumen de lectura"></div>
+
+      <div class="filter-panel">
+        <div class="toolbar-row">
+          <div class="search-field">
+            <svg class="ico search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <circle cx="7.25" cy="7.25" r="4.75" />
+              <path d="m13.5 13.5-2.9-2.9" />
+            </svg>
+            <input type="search" id="lib-search" placeholder="Buscar título, autor o reseña" autocomplete="off" />
+          </div>
+
+          <select id="f-shelf" aria-label="Estantería">
+            <option value="all">Todas las estanterías</option>
+            <option value="read" selected>Leídos</option>
+            <option value="currently-reading">Leyendo</option>
+            <option value="to-read">Por leer</option>
+            <option value="forgotten">Abandonados</option>
+          </select>
+
+          <select id="f-sort" aria-label="Ordenar por">
+            <option value="date_desc">Más recientes</option>
+            <option value="rating_desc">Mejor puntuados</option>
+            <option value="highlights_desc">Más subrayados</option>
+            <option value="density_desc">Mayor densidad / 100 p.</option>
+            <option value="hours_desc">Más horas (Kobo)</option>
+            <option value="pages_desc">Más extensos</option>
+            <option value="pages_asc">Más cortos</option>
+            <option value="contrarian_pos">Por encima de la media (+Δ)</option>
+            <option value="contrarian_neg">Por debajo de la media (−Δ)</option>
+            <option value="pub_asc">Publicación original</option>
+            <option value="title_asc">Título A–Z</option>
+          </select>
+
+          <button type="button" class="btn-secondary btn-sm filter-toggle-btn" id="btn-toggle-filters" aria-expanded="false" aria-controls="advanced-filters">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M2.5 4h11M4.5 8h7M6.5 12h3" />
+            </svg>
+            <span>Filtros</span>
+            <span class="filter-badge hidden" id="active-filter-count">0</span>
+          </button>
+
+          <button type="button" class="btn-secondary btn-sm filter-toggle-btn" id="btn-refresh-covers" title="Buscar y descargar portadas faltantes">
+            <svg class="ico" id="ico-refresh-covers" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+            </svg>
+            <span id="btn-refresh-covers-label">Portadas</span>
+            <span class="filter-badge hidden" id="missing-covers-count">0</span>
+          </button>
+
+          <div class="view-mode-toggle" role="group" aria-label="Modo de visualización">
+            <button type="button" class="mode-btn active" id="btn-grid-mode" title="Vista de portadas" aria-label="Vista de portadas">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <rect x="2.25" y="2.25" width="4.5" height="4.5" rx="1" />
+                <rect x="9.25" y="2.25" width="4.5" height="4.5" rx="1" />
+                <rect x="2.25" y="9.25" width="4.5" height="4.5" rx="1" />
+                <rect x="9.25" y="9.25" width="4.5" height="4.5" rx="1" />
+              </svg>
+            </button>
+            <button type="button" class="mode-btn" id="btn-table-mode" title="Vista de tabla" aria-label="Vista de tabla">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              </svg>
+            </button>
+          </div>
+
+          <span class="result-counter" id="lib-count">0 libros</span>
+        </div>
+
+        <div id="advanced-filters" class="advanced-filters hidden">
+          <div class="filter-row">
+            <select id="f-platform" aria-label="Plataforma">
+              <option value="">Todas las plataformas</option>
+              <option value="Físico">Físico</option>
+              <option value="Kobo">Kobo</option>
+              <option value="Google Play Libros">Google Play Libros</option>
+              <option value="Kobo + Play Libros">Kobo + Play Libros</option>
+              <option value="Digital">Digital (otros)</option>
+            </select>
+
+            <select id="f-genre" aria-label="Temática">
+              <option value="">Todas las temáticas</option>
+            </select>
+
+            <select id="f-fiction" aria-label="Ficción o no ficción">
+              <option value="">Ficción y no ficción</option>
+              <option value="1">Solo ficción</option>
+              <option value="0">Solo no ficción</option>
+            </select>
+
+            <select id="f-language" aria-label="Idioma de lectura">
+              <option value="">Todos los idiomas</option>
+              <option value="es">Español</option>
+              <option value="en">Inglés</option>
+              <option value="ca">Catalán</option>
+            </select>
+
+            <select id="f-year" aria-label="Año de lectura">
+              <option value="">Cualquier año</option>
+            </select>
+
+            <select id="f-rating" aria-label="Puntuación">
+              <option value="">Cualquier nota</option>
+              <option value="5">5 estrellas</option>
+              <option value="4">4+ estrellas</option>
+              <option value="3">3 estrellas</option>
+              <option value="2">≤ 2 estrellas</option>
+              <option value="0">Sin puntuar</option>
+            </select>
+
+            <select id="f-custom-shelf" aria-label="Etiqueta Goodreads">
+              <option value="">Etiqueta Goodreads</option>
+            </select>
+          </div>
+
+          <div class="chip-row">
+            <label class="toggle-chip"><input type="checkbox" id="chk-has-hl" /> <span>Con subrayados</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="chk-has-notes" /> <span>Con apuntes</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="chk-has-review" /> <span>Con reseña</span></label>
+            <label class="toggle-chip"><input type="checkbox" id="chk-no-cover" /> <span>Sin portada</span></label>
+            <button type="button" class="text-btn" id="btn-reset-filters">Restablecer filtros</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="library-grid" class="book-grid"></div>
+      <div id="library-table-wrap" class="table-wrap hidden">
+        <table class="book-table">
+          <thead>
+            <tr>
+              <th>Libro</th>
+              <th>Autor</th>
+              <th>Temática</th>
+              <th>Formato</th>
+              <th class="num">Nota</th>
+              <th class="num">Δ media</th>
+              <th class="num">Págs.</th>
+              <th class="num">Leído</th>
+              <th class="num">Citas / Notas</th>
+            </tr>
+          </thead>
+          <tbody id="library-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== VISTA 1B: RECOMENDACIONES ==================== -->
+    <section id="view-discover" class="view">
+      <div class="chart-card mb-24">
+        <div class="chart-head row-between-end">
+          <div>
+            <h3>Qué leer ahora</h3>
+            <span class="chart-sub" id="pick-count">Filtra tus pendientes por extensión, tono, idioma o tiempo en cola</span>
+          </div>
+          <button type="button" class="btn-primary btn-sm" id="btn-pick-roulette">
+            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 2.5h2.5V5M2.5 11.5h2.25a2.5 2.5 0 0 0 2-1l2.5-3.5a2.5 2.5 0 0 1 2-1h2.25M11 13.5h2.5V11M2.5 4.5h2.25a2.5 2.5 0 0 1 2 1l.4.55M9.25 10.45l.5.65a2.5 2.5 0 0 0 1.9.9h1.85" />
+            </svg>
+            <span>Elegir al azar</span>
+          </button>
+        </div>
+
+        <div class="filter-row mb-16">
+          <select id="pick-max-pages" aria-label="Extensión máxima">
+            <option value="0">Cualquier extensión</option>
+            <option value="200">Corto (&lt; 200 p., ~5 h)</option>
+            <option value="320">Medio (&lt; 320 p., ~9 h)</option>
+            <option value="500">Estándar (&lt; 500 p.)</option>
+          </select>
+          <select id="pick-genre" aria-label="Temática"></select>
+          <select id="pick-lang" aria-label="Idioma">
+            <option value="">Cualquier idioma</option>
+            <option value="es">Español</option>
+            <option value="en">Inglés</option>
+            <option value="ca">Catalán</option>
+          </select>
+          <select id="pick-mood" aria-label="Tono Hardcover"></select>
+          <select id="pick-min-rating" aria-label="Nota comunitaria mínima">
+            <option value="0">Cualquier nota ext.</option>
+            <option value="3.8">Nota ≥ 3.8</option>
+            <option value="4.0">Nota ≥ 4.0</option>
+            <option value="4.2">Nota ≥ 4.2</option>
+          </select>
+          <select id="pick-min-months" aria-label="Tiempo en cola">
+            <option value="0">Cualquier antigüedad</option>
+            <option value="3">Esperando &gt; 3 meses</option>
+            <option value="6">Esperando &gt; 6 meses</option>
+            <option value="12">Esperando &gt; 1 año</option>
+          </select>
+        </div>
+
+        <div id="pick-spotlight" class="pick-spotlight hidden"></div>
+        <div id="pick-results" class="tbr-oldest-grid"></div>
+      </div>
+
+      <div class="an-section-title row-between mt-8">
+        <span>Sagas y series</span>
+        <span class="muted mono text-xs" id="series-count"></span>
+      </div>
+      <div id="series-grid" class="series-grid"></div>
+    </section>
+
+    <!-- ==================== VISTA 2: CITAS ==================== -->
+    <section id="view-quotes" class="view">
+      <div class="serendipity-card" id="serendipity-box">
+        <div class="serendipity-header">
+          <span class="section-label">Cita al azar</span>
+          <div class="row-actions">
+            <button type="button" class="btn-secondary btn-sm" id="btn-flashbacks">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 2.5h8v11L8 10.75 4 13.5v-11Z" />
+              </svg>
+              <span>Repaso diario (5)</span>
+            </button>
+            <button type="button" class="btn-ghost btn-sm" id="btn-export-anki" title="Exportar las citas filtradas en formato TSV para Anki">Exportar Anki</button>
+            <button type="button" class="btn-ghost btn-sm" id="btn-random-quote">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+              </svg>
+              <span>Otra cita</span>
+            </button>
+          </div>
+        </div>
+        <div id="serendipity-content" class="serendipity-body">Cargando cita…</div>
+      </div>
+
+      <div id="flashbacks-panel" class="chart-card hidden mb-20">
+        <div class="chart-head row-between">
+          <div>
+            <h3>Repaso diario: 5 citas para hoy</h3>
+            <span class="chart-sub">Prioriza favoritas y pasajes con apuntes personales</span>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="btn-secondary btn-sm" id="btn-flashbacks-refresh" onclick="document.getElementById('btn-flashbacks').click()">
+              <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+              </svg>
+              <span>Otras 5</span>
+            </button>
+            <button type="button" class="btn-ghost btn-sm" id="btn-flashbacks-close">Cerrar</button>
+          </div>
+        </div>
+        <div id="flashbacks-grid" class="flashbacks-grid"></div>
+      </div>
+
+      <div class="filter-panel">
+        <div class="toolbar-row">
+          <div class="search-field">
+            <svg class="ico search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <circle cx="7.25" cy="7.25" r="4.75" />
+              <path d="m13.5 13.5-2.9-2.9" />
+            </svg>
+            <input type="search" id="q-search" placeholder="Buscar citas o apuntes" autocomplete="off" />
+          </div>
+          <span class="result-counter" id="q-count">—</span>
+        </div>
+
+        <div class="filter-row">
+          <div class="color-pills" id="q-color-pills">
+            <button type="button" class="color-pill active" data-color="">Todos</button>
+            <button type="button" class="color-pill" data-color="yellow"><span class="dot dot-yellow"></span>Amarillo</button>
+            <button type="button" class="color-pill" data-color="green"><span class="dot dot-green"></span>Verde</button>
+            <button type="button" class="color-pill" data-color="blue"><span class="dot dot-blue"></span>Azul</button>
+            <button type="button" class="color-pill" data-color="red"><span class="dot dot-red"></span>Rojo</button>
+          </div>
+
+          <select id="q-source" aria-label="Fuente">
+            <option value="">Todas las fuentes</option>
+            <option value="kobo">Kobo</option>
+            <option value="gpb">Google Play Libros</option>
+            <option value="manual">Manuales (físicos)</option>
+            <option value="goodreads_gdpr">Diario Goodreads</option>
+          </select>
+
+          <select id="q-genre" aria-label="Temática">
+            <option value="">Todas las temáticas</option>
+          </select>
+
+          <select id="q-year" aria-label="Año">
+            <option value="">Cualquier año</option>
+          </select>
+
+          <select id="q-tag" aria-label="Etiqueta conceptual">
+            <option value="">Etiqueta conceptual</option>
+          </select>
+
+          <label class="toggle-chip">
+            <input type="checkbox" id="q-only-fav" />
+            <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m8 2.25 1.8 3.65 4.03.58-2.92 2.84.69 4.02L8 11.45 4.4 13.34l.69-4.02-2.92-2.84 4.03-.58L8 2.25Z" />
+            </svg>
+            <span>Favoritas</span>
+          </label>
+          <label class="toggle-chip"><input type="checkbox" id="q-has-note" /> <span>Solo con apunte</span></label>
+        </div>
+      </div>
+
+      <div id="quotes-list" class="quotes-list"></div>
+      <div class="load-more-wrap">
+        <button type="button" class="btn-secondary hidden" id="btn-quotes-more">Cargar más subrayados</button>
+      </div>
+    </section>
+
+    <!-- ==================== VISTA 3: ESTADÍSTICAS ==================== -->
+    <section id="view-analytics" class="view">
+      <div class="analytics-hero">
+        <div>
+          <h1>Estadísticas de lectura</h1>
+          <p class="muted">Datos cruzados de Goodreads, Kobo, Google Play Libros y fuentes externas. Haz clic en cualquier punto o título para abrir su ficha.</p>
+        </div>
+        <div class="analytics-scope">
+          <span class="scope-meta" id="an-scope-badge">—</span>
+        </div>
+      </div>
+
+      <nav class="analytics-anchors" aria-label="Secciones de estadísticas">
+        <a href="#an-temporal">Resumen y calendario</a>
+        <a href="#an-ritmo">Ritmo</a>
+        <a href="#an-consenso">Consenso</a>
+        <a href="#an-subrayados">Subrayados</a>
+        <a href="#an-habitos">Colores y densidad</a>
+        <a href="#an-origen">Épocas y origen</a>
+        <a href="#an-pendientes">Pendientes</a>
+        <a href="#an-plataformas">Plataformas</a>
+        <a href="#an-idiomas">Idiomas</a>
+      </nav>
+
+      <!-- Resumen del año, calendario y lecturas en paralelo -->
+      <h2 class="an-section-title" id="an-temporal">Resumen del año y calendario</h2>
+      <div class="chart-card mb-16">
+        <div class="chart-head row-between">
+          <div>
+            <h3>Resumen anual</h3>
+            <span class="chart-sub">Podio, récords y volumen del año seleccionado</span>
+          </div>
+          <select id="wrapped-year-select" aria-label="Año del resumen"></select>
+        </div>
+        <div id="wrapped-body"></div>
+      </div>
+
+      <div class="chart-card mb-16">
+        <div class="chart-head row-between">
+          <div>
+            <h3>Calendario de actividad lectora</h3>
+            <span class="chart-sub" id="cal-stats-line">Subrayados en Kobo, actualizaciones de progreso y libros terminados</span>
+          </div>
+          <select id="cal-year-select" aria-label="Año del calendario"></select>
+        </div>
+        <div class="chart-box cal"><div id="ec-calendar" class="echart-div"></div></div>
+      </div>
+
+      <div class="chart-card mb-16">
+        <div class="chart-head">
+          <h3>Lecturas en paralelo y duración real</h3>
+          <span class="chart-sub" id="gantt-sub">Intervalo entre inicio y fin en Kobo y Goodreads</span>
+        </div>
+        <div class="chart-box gantt"><div id="ec-gantt" class="echart-div"></div></div>
+      </div>
+
+      <!-- Ritmo, puntuaciones y extensión -->
+      <h2 class="an-section-title" id="an-ritmo">Ritmo, puntuaciones y extensión</h2>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Evolución anual</h3>
+            <span class="chart-sub">Libros terminados y volumen total de páginas por año</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-years"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Distribución de puntuaciones</h3>
+            <span class="chart-sub">Nota decimal propia frente a estrellas en Goodreads</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-ratings"></canvas></div>
+        </div>
+      </div>
+
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Extensión frente a puntuación</h3>
+            <span class="chart-sub">Relación entre páginas y nota personal (el tamaño refleja subrayados)</span>
+          </div>
+          <div class="chart-box tall"><div id="ec-length-rating" class="echart-div"></div></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Temáticas</h3>
+            <span class="chart-sub">Libros leídos y media de puntuación por categoría</span>
+          </div>
+          <div class="chart-box tall"><canvas id="ch-genres"></canvas></div>
+        </div>
+      </div>
+
+      <div class="charts-grid three-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Formatos de lectura</h3>
+            <span class="chart-sub">Físico, Kobo y Google Play Libros</span>
+          </div>
+          <div class="chart-box sm"><canvas id="ch-platforms"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Distribución por extensión</h3>
+            <span class="chart-sub">Tramos de páginas de los libros leídos</span>
+          </div>
+          <div class="chart-box sm"><canvas id="ch-length-buckets"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Estacionalidad mensual</h3>
+            <span class="chart-sub">Libros terminados según el mes</span>
+          </div>
+          <div class="chart-box sm"><canvas id="ch-months"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Criterio personal frente a la comunidad -->
+      <h2 class="an-section-title" id="an-consenso">Criterio personal frente a la comunidad</h2>
+      <div class="charts-grid contrarian-layout">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Tu nota frente a la media externa</h3>
+            <span class="chart-sub" id="contrarian-chart-sub">Por encima de la diagonal: valorados más alto que la media; por debajo: más crítico</span>
+          </div>
+          <div class="chart-box tall"><div id="ec-contrarian" class="echart-div"></div></div>
+        </div>
+        <div class="chart-card contrarian-lists">
+          <div class="chart-head">
+            <h3>Mayores diferencias</h3>
+            <span class="chart-sub" id="contrarian-list-sub">Desviaciones más amplias respecto a la media de comunidad</span>
+          </div>
+          <div id="contrarian-highlights"></div>
+        </div>
+      </div>
+
+      <!-- Horarios y patrones de subrayado -->
+      <h2 class="an-section-title" id="an-subrayados">Horarios y patrones de subrayado</h2>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Actividad por día y hora</h3>
+            <span class="chart-sub" id="circadian-sub">Subrayados con marca horaria en Kobo</span>
+          </div>
+          <div class="chart-box tall"><div id="ec-circadian" class="echart-div"></div></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Distribución a lo largo del libro</h3>
+            <span class="chart-sub">Frecuencia de subrayados del 0 % al 100 % de avance</span>
+          </div>
+          <div class="chart-box tall"><canvas id="ch-progress-deciles"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Colores, velocidad y densidad -->
+      <h2 class="an-section-title" id="an-habitos">Colores, velocidad y densidad de notas</h2>
+      <div class="charts-grid two-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Subrayados por color y proporción con apunte</h3>
+            <span class="chart-sub">Total de citas marcadas frente a citas acompañadas de nota</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-colors"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Velocidad de lectura (págs./hora)</h3>
+            <span class="chart-sub" id="speed-sub">Calculada con el tiempo registrado en Kobo</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-speed"></canvas></div>
+        </div>
+      </div>
+      <div class="charts-grid one-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Mayor densidad de subrayados (por cada 100 páginas)</h3>
+            <span class="chart-sub">Libros con mayor concentración de citas anotadas</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-density"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Épocas, países y autoría -->
+      <h2 class="an-section-title" id="an-origen">Épocas, países y autoría</h2>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Década de publicación original</h3>
+            <span class="chart-sub">Distribución cronológica de los títulos leídos</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-decades"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Países de origen de los autores</h3>
+            <span class="chart-sub">Nacionalidad obtenida desde Wikidata</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-countries"></canvas></div>
+        </div>
+      </div>
+
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Autoría</h3>
+            <span class="chart-sub">Distribución por género de autor y autores más leídos</span>
+          </div>
+          <div class="chart-box sm" id="author-diversity-box"></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Idiomas de lectura</h3>
+            <span class="chart-sub">Reparto por idioma del ejemplar leído</span>
+          </div>
+          <div class="chart-box sm"><canvas id="ch-languages"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Lista pendiente y estanterías -->
+      <h2 class="an-section-title" id="an-pendientes">Lista pendiente y estanterías</h2>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Relación entre etiquetas y temáticas</h3>
+            <span class="chart-sub">Flujo desde tus estanterías personalizadas hacia cada categoría</span>
+          </div>
+          <div class="chart-box tall"><div id="ec-constellation" class="echart-div"></div></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Pendientes frente a leídos por temática</h3>
+            <span class="chart-sub" id="tbr-summary-sub">Proporción en cola frente a libros terminados</span>
+          </div>
+          <div class="chart-box tall"><canvas id="ch-tbr-vs-read"></canvas></div>
+        </div>
+      </div>
+      <div class="chart-card mt-16">
+        <div class="chart-head">
+          <h3>Pendientes más antiguos</h3>
+          <span class="chart-sub" id="tbr-hours-callout"></span>
+        </div>
+        <div id="tbr-oldest-grid" class="tbr-oldest-grid"></div>
+      </div>
+
+      <!-- Comparativa entre plataformas y tonos -->
+      <h2 class="an-section-title" id="an-plataformas">Comparativa entre plataformas y tonos</h2>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Nota media por plataforma</h3>
+            <span class="chart-sub" id="multi-ratings-sub">Tu media frente a Goodreads, Hardcover, Open Library y Google Books</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-multi-ratings"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Tonos frecuentes (Hardcover)</h3>
+            <span class="chart-sub">Etiquetas de tono más repetidas en tus lecturas</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-hc-moods"></canvas></div>
+        </div>
+      </div>
+      <div class="chart-card mt-16">
+        <div class="chart-head">
+          <h3>Mayores brechas entre Goodreads y Hardcover</h3>
+          <span class="chart-sub">Libros con al menos 15 votos en Hardcover con mayor diferencia entre comunidades</span>
+        </div>
+        <div id="hc-gr-divergences" class="tbr-oldest-grid"></div>
+      </div>
+
+      <!-- Comparativa por idioma -->
+      <h2 class="an-section-title" id="an-idiomas">Comparativa por idioma de lectura</h2>
+      <div class="chart-card mb-16">
+        <div class="chart-head">
+          <h3>Resumen comparativo por idioma</h3>
+          <span class="chart-sub">Detectado por prioridad: subrayados reales, idioma de reseña o ISBN y editorial (editable en la ficha)</span>
+        </div>
+        <div id="lang-comparison-table" class="table-wrap table-wrap-flush"></div>
+      </div>
+      <div class="charts-grid lead-col">
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Evolución anual por idioma</h3>
+            <span class="chart-sub">Libros terminados cada año en español, inglés y catalán</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-lang-years"></canvas></div>
+        </div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <h3>Puntuación y velocidad lectora por idioma</h3>
+            <span class="chart-sub">Tu nota media frente a Goodreads y ritmo real en Kobo (págs./hora)</span>
+          </div>
+          <div class="chart-box"><canvas id="ch-lang-metrics"></canvas></div>
+        </div>
+      </div>
+      <div class="chart-card mt-16">
+        <div class="chart-head">
+          <h3>Temáticas por idioma de lectura</h3>
+          <span class="chart-sub">Qué géneros lees principalmente en español, inglés o catalán</span>
+        </div>
+        <div class="chart-box tall"><canvas id="ch-lang-genres"></canvas></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL: FICHA DE LIBRO ==================== -->
+  <div id="book-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Ficha de libro">
+      <button type="button" class="modal-close" id="modal-close" title="Cerrar (Esc)" aria-label="Cerrar">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PALETA RÁPIDA Ctrl+K ==================== -->
+  <div id="cmd-modal" class="center-modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="cmd-backdrop"></div>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Búsqueda rápida">
+      <input type="search" id="cmd-input" class="cmd-input" placeholder="Buscar libro, autor, saga o cita" autocomplete="off" />
+      <div id="cmd-results" class="cmd-results"></div>
+      <div class="cmd-foot">
+        <span class="cmd-foot-item"><kbd class="kbd-key">↑↓</kbd> Navegar</span>
+        <span class="cmd-foot-item"><kbd class="kbd-key">↵</kbd> Abrir</span>
+        <span class="cmd-foot-item"><kbd class="kbd-key">Esc</kbd> Cerrar</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: DIFF & SYNC HARDCOVER ==================== -->
+  <div id="hc-modal" class="center-modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="hc-modal-backdrop"></div>
+    <div class="center-dialog" role="dialog" aria-modal="true" aria-label="Sincronización Hardcover">
+      <div class="center-dialog-head">
+        <div>
+          <h3>Sincronización Goodreads y Hardcover (@mari0)</h3>
+          <span class="muted text-xs" id="hc-diff-sub">Comparando estados y notas…</span>
+        </div>
+        <button type="button" class="btn-ghost btn-icon-only" id="hc-modal-close" title="Cerrar" aria-label="Cerrar">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+      <div class="row-actions mb-12">
+        <button type="button" class="btn-secondary btn-sm" id="btn-hc-pull-now">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+          </svg>
+          <span>Traer cambios desde Hardcover</span>
+        </button>
+        <button type="button" class="btn-primary btn-sm" id="btn-hc-push-selected">Enviar seleccionados a Hardcover</button>
+      </div>
+      <div class="table-wrap table-scroll">
+        <table class="book-table">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="hc-select-all" aria-label="Seleccionar todos" /></th>
+              <th>Libro</th>
+              <th>Goodreads</th>
+              <th>Hardcover @mari0</th>
+              <th>Diferencia</th>
+            </tr>
+          </thead>
+          <tbody id="hc-diff-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ACTUALIZAR PIPELINE EN APP ==================== -->
+  <div id="pipe-modal" class="center-modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="pipe-modal-backdrop"></div>
+    <div class="center-dialog center-dialog-sm" role="dialog" aria-modal="true" aria-label="Actualizar biblioteca">
+      <div class="center-dialog-head">
+        <div>
+          <h3>Actualizar datos de la biblioteca</h3>
+          <span class="muted text-xs" id="pipe-status-text">Inactivo</span>
+        </div>
+        <button type="button" class="btn-ghost btn-icon-only" id="pipe-modal-close" title="Cerrar" aria-label="Cerrar">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+      <div class="row-actions mb-12">
+        <label class="toggle-chip"><input type="checkbox" id="pipe-opt-drive" checked /> <span>Google Drive (Play Libros)</span></label>
+        <label class="toggle-chip"><input type="checkbox" id="pipe-opt-enrich" checked /> <span>APIs (Hardcover, OL, Wikidata)</span></label>
+        <button type="button" class="btn-primary btn-sm ml-auto" id="btn-pipe-start">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 3.25 12.5 8 5 12.75v-9.5Z" />
+          </svg>
+          <span>Ejecutar actualización</span>
+        </button>
+      </div>
+      <pre id="pipe-log" class="pipe-log"></pre>
+    </div>
+  </div>
+
+  <!-- ==================== PANTALLA DE ACCESO (VIEWER PASSWORD) ==================== -->
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-label="Acceso a Mi Libroteca">
+    <div class="auth-gate-card">
+      <div class="auth-gate-title">Mi Libroteca</div>
+      <p class="auth-gate-sub">Introduce la contraseña para consultar esta biblioteca.</p>
+      <form id="form-auth-gate" class="auth-form">
+        <input type="password" id="auth-gate-password" autocomplete="current-password" placeholder="Contraseña de acceso" required />
+        <div id="auth-gate-error" class="auth-error hidden" role="alert"></div>
+        <button type="submit" class="btn-primary" id="btn-auth-gate-submit">Entrar</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: INICIAR SESIÓN ADMIN ==================== -->
+  <div id="auth-modal" class="center-modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="auth-modal-backdrop"></div>
+    <div class="center-dialog center-dialog-xs" role="dialog" aria-modal="true" aria-label="Modo administrador">
+      <div class="center-dialog-head">
+        <div>
+          <h3>Modo administrador</h3>
+          <span class="muted text-xs">Desbloquea edición, subrayados manuales, Hardcover y pipeline</span>
+        </div>
+        <button type="button" class="btn-ghost btn-icon-only" id="auth-modal-close" title="Cerrar" aria-label="Cerrar">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+      <form id="form-auth-modal" class="auth-form">
+        <input type="password" id="auth-modal-password" autocomplete="current-password" placeholder="Contraseña de administrador" required />
+        <div id="auth-modal-error" class="auth-error hidden" role="alert"></div>
+        <div class="row-actions-end">
+          <button type="button" class="btn-secondary btn-sm" id="btn-auth-modal-cancel">Cancelar</button>
+          <button type="submit" class="btn-primary btn-sm" id="btn-auth-modal-submit">Desbloquear</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/features.js"></script>
+  <script src="/static/analytics.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
