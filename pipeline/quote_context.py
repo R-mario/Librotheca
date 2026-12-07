@@ -5,6 +5,7 @@ import posixpath
 import re
 import sqlite3
 import threading
+import time
 import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -20,11 +21,17 @@ from utils import (
     load_json,
     norm_text,
     norm_title_core,
+    resolve_zlibrary_download_dir,
 )
+
+ZLIB_MANIFEST_FILENAME = ".zlibrary_manifest.json"
 
 _CATALOG_LOCK = threading.Lock()
 _CATALOG_CACHE: Optional[List[Dict]] = None
+_CATALOG_SIGNATURE: Optional[Tuple] = None
+_CATALOG_LAST_CHECK: float = 0.0
 _BOOK_MATCH_CACHE: Dict[str, Optional[Dict]] = {}
+_CATALOG_CHECK_INTERVAL_SECONDS = 5.0
 
 _BOOK_TEXT_LOCK = threading.Lock()
 _BOOK_TEXT_CACHE: "OrderedDict[str, Dict]" = OrderedDict()
@@ -32,6 +39,98 @@ MAX_CACHED_BOOKS = 8
 
 
 # ==================== 1. LOCAL EBOOK CATALOG (READ-ONLY) ====================
+
+def _read_epub_opf_metadata(epub_path: str) -> Tuple[str, str]:
+    """Read (dc:title, dc:creator) from an EPUB/KEPUB OPF package file, if present."""
+    try:
+        with zipfile.ZipFile(epub_path, "r") as zf:
+            names = zf.namelist()
+            name_map = {n.lower(): n for n in names}
+            opf_path = None
+            if "meta-inf/container.xml" in name_map:
+                try:
+                    croot = ET.fromstring(zf.read(name_map["meta-inf/container.xml"]))
+                    for elem in croot.iter():
+                        if elem.tag.endswith("rootfile") and elem.attrib.get("full-path"):
+                            opf_path = elem.attrib["full-path"]
+                            break
+                except Exception:
+                    opf_path = None
+            if not opf_path:
+                for n in names:
+                    if n.lower().endswith(".opf"):
+                        opf_path = n
+                        break
+            if not opf_path:
+                return "", ""
+            opf_actual = name_map.get(opf_path.lower()) or opf_path
+            if opf_actual not in names:
+                return "", ""
+            root = ET.fromstring(zf.read(opf_actual))
+            titles: List[str] = []
+            creators: List[str] = []
+            for elem in root.iter():
+                tag = elem.tag.split("}", 1)[-1].lower()
+                text = (elem.text or "").strip()
+                if not text:
+                    continue
+                if tag == "title" and not titles:
+                    titles.append(text)
+                elif tag == "creator":
+                    creators.append(text)
+            return (titles[0] if titles else ""), ", ".join(dict.fromkeys(creators))
+    except Exception:
+        return "", ""
+
+
+def _extra_ebook_folders(base_dir: str = LECTURAS_DIR) -> List[Tuple[str, str]]:
+    """Return deduplicated list of (folder_path, source_label) to scan for local ebooks."""
+    raw_folders = [
+        (os.path.join(base_dir, "Libros"), "Libros"),
+        (os.path.join(base_dir, "Cambridge elementals books"), "Cambridge elementals books"),
+        (resolve_zlibrary_download_dir(), "zlibrary_cache"),
+    ]
+    out: List[Tuple[str, str]] = []
+    seen = set()
+    for folder, label in raw_folders:
+        if not folder:
+            continue
+        norm_p = os.path.normcase(os.path.abspath(folder))
+        if norm_p in seen:
+            continue
+        seen.add(norm_p)
+        out.append((folder, label))
+    return out
+
+
+def _catalog_signature(base_dir: str = LECTURAS_DIR) -> Tuple:
+    """Lightweight fingerprint of local ebook folders, Calibre DB, manual_matches.json, and Z-Library manifest."""
+    sig: List[Tuple] = []
+    zlib_dir = resolve_zlibrary_download_dir()
+    for label, path in (
+        ("cal_db", os.path.join(base_dir, "Libros_calibre", "metadata.db")),
+        ("manual_matches", os.path.join(CONFIG_DIR, "manual_matches.json")),
+        ("zlib_manifest", os.path.join(zlib_dir, ZLIB_MANIFEST_FILENAME)),
+    ):
+        try:
+            st = os.stat(path)
+            sig.append((label, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((label, 0, 0))
+
+    for folder, _ in _extra_ebook_folders(base_dir):
+        if not os.path.isdir(folder):
+            continue
+        for root, _, files in os.walk(folder):
+            ebooks = tuple(
+                sorted(
+                    f for f in files
+                    if os.path.splitext(f)[1].lower() in (".epub", ".kepub", ".pdf")
+                )
+            )
+            sig.append((root, ebooks))
+    return tuple(sig)
+
 
 def _scan_local_ebooks(base_dir: str = LECTURAS_DIR) -> List[Dict]:
     entries: List[Dict] = []
@@ -69,14 +168,18 @@ def _scan_local_ebooks(base_dir: str = LECTURAS_DIR) -> List[Dict]:
                 if os.path.isfile(full) and full not in seen_paths:
                     seen_paths.add(full)
                     auth_str = authors or author_sort or ""
+                    nt = norm_text(title or "")
+                    ct = norm_title_core(title or "")
                     entries.append({
                         "path": full,
                         "filename": os.path.basename(full),
                         "format": fmt_l,
                         "title": title or fname or "",
                         "author": auth_str,
-                        "norm_title": norm_text(title or ""),
-                        "core_title": norm_title_core(title or ""),
+                        "norm_title": nt,
+                        "core_title": ct,
+                        "norm_titles": [nt] if nt else [],
+                        "core_titles": [ct] if ct else [],
                         "norm_author": norm_text(auth_str),
                         "source": "calibre",
                     })
@@ -89,9 +192,8 @@ def _scan_local_ebooks(base_dir: str = LECTURAS_DIR) -> List[Dict]:
                 except Exception:
                     pass
 
-    # 2. Direct folders: Libros/ and Cambridge elementals books/
-    for sub in ("Libros", "Cambridge elementals books"):
-        folder = os.path.join(base_dir, sub)
+    # 2. Direct folders: Libros/, Cambridge elementals books/, and Z-Library cache dir
+    for folder, sub in _extra_ebook_folders(base_dir):
         if not os.path.isdir(folder):
             continue
         for root, _, files in os.walk(folder):
@@ -104,29 +206,71 @@ def _scan_local_ebooks(base_dir: str = LECTURAS_DIR) -> List[Dict]:
                     continue
                 seen_paths.add(full)
                 stem = os.path.splitext(f)[0]
-                stem_clean = re.sub(r"\(z-lib\.org\)|\[[^\]]+\]", " ", stem, flags=re.IGNORECASE)
-                stem_clean = stem_clean.replace("_", " ").strip()
+                stem_clean = re.sub(
+                    r"\(z-lib\.org\)|\(z-library\)|\[[^\]]+\]|(?:_|\s)+(?:z[_-]?library|1lib)[a-z0-9_.,\s-]*$",
+                    " ",
+                    stem,
+                    flags=re.IGNORECASE,
+                )
+                stem_clean = stem_clean.replace("_", " ").strip(" ,.-")
+
+                opf_title, opf_author = ("", "")
+                if ext in ("epub", "kepub"):
+                    opf_title, opf_author = _read_epub_opf_metadata(full)
+
+                title_candidates = [t for t in (opf_title, stem_clean) if t]
+                norm_titles = list(dict.fromkeys(norm_text(t) for t in title_candidates if norm_text(t)))
+                core_titles = list(dict.fromkeys(norm_title_core(t) for t in title_candidates if norm_title_core(t)))
+                author_parts = [p for p in (norm_text(opf_author), norm_text(stem_clean)) if p]
+
                 entries.append({
                     "path": full,
                     "filename": f,
                     "format": ext,
-                    "title": stem_clean,
-                    "author": "",
-                    "norm_title": norm_text(stem_clean),
-                    "core_title": norm_title_core(stem_clean),
-                    "norm_author": norm_text(stem_clean),
+                    "title": opf_title or stem_clean,
+                    "author": opf_author,
+                    "norm_title": norm_titles[0] if norm_titles else "",
+                    "core_title": core_titles[0] if core_titles else "",
+                    "norm_titles": norm_titles,
+                    "core_titles": core_titles,
+                    "norm_author": " ".join(author_parts),
                     "source": sub,
                 })
 
     return entries
 
 
-def get_ebook_catalog(force_refresh: bool = False) -> List[Dict]:
-    global _CATALOG_CACHE
+def invalidate_catalog_cache(clear_text_path: Optional[str] = None) -> None:
+    """Force the local ebook catalog and match cache to re-scan immediately."""
+    global _CATALOG_CACHE, _CATALOG_SIGNATURE, _CATALOG_LAST_CHECK
     with _CATALOG_LOCK:
+        _CATALOG_CACHE = None
+        _CATALOG_SIGNATURE = None
+        _CATALOG_LAST_CHECK = 0.0
+        _BOOK_MATCH_CACHE.clear()
+    if clear_text_path:
+        with _BOOK_TEXT_LOCK:
+            _BOOK_TEXT_CACHE.pop(clear_text_path, None)
+
+
+def get_ebook_catalog(force_refresh: bool = False, check_changes: bool = False) -> List[Dict]:
+    global _CATALOG_CACHE, _CATALOG_SIGNATURE, _CATALOG_LAST_CHECK
+    with _CATALOG_LOCK:
+        now = time.monotonic()
         if _CATALOG_CACHE is None or force_refresh:
+            _CATALOG_SIGNATURE = _catalog_signature(LECTURAS_DIR)
             _CATALOG_CACHE = _scan_local_ebooks(LECTURAS_DIR)
+            _CATALOG_LAST_CHECK = now
             _BOOK_MATCH_CACHE.clear()
+            return _CATALOG_CACHE
+
+        if check_changes or (now - _CATALOG_LAST_CHECK >= _CATALOG_CHECK_INTERVAL_SECONDS):
+            sig = _catalog_signature(LECTURAS_DIR)
+            _CATALOG_LAST_CHECK = now
+            if sig != _CATALOG_SIGNATURE:
+                _CATALOG_SIGNATURE = sig
+                _CATALOG_CACHE = _scan_local_ebooks(LECTURAS_DIR)
+                _BOOK_MATCH_CACHE.clear()
         return _CATALOG_CACHE
 
 
@@ -147,12 +291,31 @@ def find_local_ebook_for_book(book: Dict) -> Optional[Dict]:
     """Match a library.db book dict to its best local EPUB/KEPUB/PDF entry."""
     bid = book.get("id") or ""
     with _CATALOG_LOCK:
+        had_cached = bid in _BOOK_MATCH_CACHE
+        cached_val = _BOOK_MATCH_CACHE.get(bid)
+
+    # Refresh immediately if this book is uncached or previously missed (user may have just added the EPUB)
+    catalog = get_ebook_catalog(check_changes=(not had_cached or cached_val is None))
+
+    with _CATALOG_LOCK:
         if bid in _BOOK_MATCH_CACHE:
             return _BOOK_MATCH_CACHE[bid]
 
-    catalog = get_ebook_catalog()
     if not catalog:
         return None
+
+    # Direct exact match via Z-Library download manifest (handles title/language variants reliably)
+    if bid:
+        zlib_dir = resolve_zlibrary_download_dir()
+        manifest = load_json(os.path.join(zlib_dir, ZLIB_MANIFEST_FILENAME), {})
+        m_entry = manifest.get(bid) if isinstance(manifest, dict) else None
+        if isinstance(m_entry, dict) and m_entry.get("filename"):
+            target_path = os.path.normcase(os.path.abspath(os.path.join(zlib_dir, m_entry["filename"])))
+            for entry in catalog:
+                if os.path.normcase(os.path.abspath(entry["path"])) == target_path and os.path.isfile(entry["path"]):
+                    with _CATALOG_LOCK:
+                        _BOOK_MATCH_CACHE[bid] = entry
+                    return entry
 
     # Build candidate title strings (title, original_title, plus any manual alias)
     titles = [book.get("title") or "", book.get("original_title") or ""]
@@ -175,10 +338,10 @@ def find_local_ebook_for_book(book: Dict) -> Optional[Dict]:
     best_score = 0.0
 
     for entry in catalog:
-        et = entry["norm_title"]
-        ec = entry["core_title"]
-        ea = entry["norm_author"]
-        if not et:
+        entry_norms = entry.get("norm_titles") or ([entry["norm_title"]] if entry.get("norm_title") else [])
+        entry_cores = entry.get("core_titles") or ([entry["core_title"]] if entry.get("core_title") else [])
+        ea = entry.get("norm_author") or ""
+        if not entry_norms:
             continue
 
         author_ok = False
@@ -186,24 +349,27 @@ def find_local_ebook_for_book(book: Dict) -> Optional[Dict]:
             author_ok = True
         elif a_last in ea or any(tok in ea for tok in a_tokens):
             author_ok = True
-        elif a_last in et or any(tok in et for tok in a_tokens):
+        elif any(a_last in et or any(tok in et for tok in a_tokens) for et in entry_norms):
             author_ok = True
 
         score = 0.0
-        for tn in target_norms:
-            if tn == et:
-                score = max(score, 100.0)
-            elif len(tn) >= 6 and (tn in et or et in tn):
-                score = max(score, 85.0)
-        for tc in target_cores:
-            if tc and tc == ec:
-                score = max(score, 95.0)
-            elif len(tc) >= 6 and ec and (tc in ec or ec in tc):
-                score = max(score, 80.0)
-            elif len(tc) >= 6:
-                ov = _token_overlap(tc, et)
-                if ov >= 0.72:
-                    score = max(score, 60.0 + ov * 25.0)
+        for et in entry_norms:
+            for tn in target_norms:
+                if tn == et:
+                    score = max(score, 100.0)
+                elif len(tn) >= 6 and (tn in et or et in tn):
+                    score = max(score, 85.0)
+            for tc in target_cores:
+                if len(tc) >= 6:
+                    ov = _token_overlap(tc, et)
+                    if ov >= 0.72:
+                        score = max(score, 60.0 + ov * 25.0)
+        for ec in entry_cores:
+            for tc in target_cores:
+                if tc and tc == ec:
+                    score = max(score, 95.0)
+                elif len(tc) >= 6 and ec and (tc in ec or ec in tc):
+                    score = max(score, 80.0)
 
         if score <= 0:
             continue
@@ -1005,7 +1171,72 @@ def _locate_quote_span(
             if best_span:
                 return best_span[0], best_span[1], "fuzzy"
 
+    # Level 4: Content-word stem overlap (tolerates alternate translations/editions of the same passage)
+    q_stems = _content_stems(q_words)
+    if len(q_stems) >= 5:
+        best_span = None
+        best_sc = 0.0
+        for ns, ne, _ in indexed["para_spans"]:
+            seg = full_norm[ns:ne]
+            if len(seg) < 20:
+                continue
+            seg_words = seg.split()
+            if len(seg_words) > max(260, len(q_words) * 8):
+                # Avoid matching giant multi-page commentary paragraphs by sheer vocabulary size
+                continue
+            seg_stems = _content_stems(seg_words)
+            if not seg_stems:
+                continue
+            hits = len(q_stems & seg_stems)
+            if hits < 4:
+                continue
+            recall = hits / len(q_stems)
+            if recall < 0.45 and not (hits >= 6 and recall >= 0.38):
+                continue
+            precision = hits / max(1, len(seg_stems))
+            dist = _progress_distance(indexed, ns, progress_hint, source, calibration)
+            ch_bonus = 0.06 if (matched_chapters and any(c0 <= ns < c1 for c0, c1 in matched_chapters)) else 0.0
+            sc = recall * 0.72 + precision * 0.28 + ch_bonus - dist * 0.12
+            if sc > best_sc:
+                best_sc = sc
+                best_span = (ns, ne)
+        if best_span:
+            return best_span[0], best_span[1], "fuzzy_translation"
+
     return None
+
+
+_FUZZY_STOPWORDS = {
+    # Spanish common function words (>=4 chars)
+    "para", "como", "pero", "este", "esta", "estos", "estas", "esto", "esos", "esas",
+    "aquel", "aquella", "donde", "cuando", "quien", "quienes", "cual", "cuales",
+    "todo", "toda", "todos", "todas", "algo", "nada", "muy", "solo", "sobre",
+    "entre", "hasta", "desde", "hacia", "contra", "segun", "porque", "aunque",
+    "sino", "tambien", "tampoco", "siempre", "nunca", "entonces", "luego", "ahora",
+    "antes", "despues", "aqui", "alli", "alla", "mismo", "misma", "otro", "otra",
+    "otros", "otras", "alguno", "alguna", "algunos", "algunas", "ninguno", "ninguna",
+    "puede", "pueden", "podemos", "podia", "haber", "habia", "sido", "siendo",
+    "estan", "estaba", "estaban", "fueron", "fuera", "tener", "tiene", "tienen",
+    "tenia", "hacer", "hace", "hacen", "hacia", "decir", "dice", "dicho", "eres",
+    "somos", "seria", "sera", "sean", "haya", "hayan", "hemos", "hubo",
+    # English common function words (>=4 chars)
+    "that", "this", "with", "from", "they", "them", "their", "there", "these", "those",
+    "have", "been", "were", "will", "would", "could", "should", "about", "which", "what",
+    "when", "where", "while", "after", "before", "into", "onto", "over", "under", "through",
+    "just", "only", "also", "very", "more", "most", "some", "such", "than", "then", "each",
+    "other", "does", "done", "being", "having", "your", "ours", "himself", "herself", "itself",
+}
+
+
+def _content_stems(words: List[str]) -> set:
+    """Extract distinctive content-word stems (len>=4, stopwords removed) to tolerate alternate translations."""
+    stems = set()
+    for w in words:
+        if len(w) < 4 or w in _FUZZY_STOPWORDS:
+            continue
+        # Light prefix stem (first 6 chars for longer words) to bridge inflection/translation variants
+        stems.add(w[:6] if len(w) >= 7 else w)
+    return stems
 
 
 def _split_paragraph_highlight(para_text: str, rel_norm_start: int, rel_norm_end: int) -> Dict:
@@ -1165,7 +1396,7 @@ def get_quote_context(
     total_len = max(1, len(indexed["full_norm"]))
     pos_pct = round((match_ns / total_len) * 100.0, 1)
 
-    return {
+    res = {
         "found": True,
         "source_file": ebook["filename"],
         "format": ebook["format"],
@@ -1177,3 +1408,6 @@ def get_quote_context(
         "matched": matched_paras,
         "after": after_paras,
     }
+    if match_mode == "fuzzy_translation":
+        res["note"] = "Coincidencia aproximada (posible traducción o edición distinta del mismo pasaje)."
+    return res

@@ -139,8 +139,10 @@ def match_and_merge(
         "kobo_added_new": [],
         "gpb_matched": 0,
         "gpb_added_new": [],
+        "gpb_shelf_mismatches": [],
         "calibre_matched": 0,
         "calibre_unmatched": [],
+        "id_aliases": {},
     }
 
     # --- 1. Merge Kobo ---
@@ -148,6 +150,9 @@ def match_and_merge(
         match = _find_matching_book(kb["title"], kb["author"], kb.get("isbn", ""), None, books, aliases)
         if match is not None:
             report["kobo_matched"] += 1
+            kobo_syn_id = stable_id("kobo", kb["title"], kb["author"])
+            if kobo_syn_id != match["id"]:
+                report["id_aliases"][kobo_syn_id] = match["id"]
             if "kobo" not in match["sources"]:
                 match["sources"].append("kobo")
             match["kobo_percent_read"] = max(match.get("kobo_percent_read") or 0, kb["percent_read"])
@@ -186,7 +191,7 @@ def match_and_merge(
                 "binding": "Kobo eBook",
                 "platform": "Kobo",
                 "shelf": shelf,
-                "custom_shelves": ["kobo-post-export"] if kb["date_last_read"] > "2026-01-05" else [],
+                "custom_shelves": ["kobo-post-export"] if kb["date_last_read"] > gr_export_cutoff else [],
                 "my_rating": 0,
                 "decimal_rating": None,
                 "average_rating": None,
@@ -221,15 +226,36 @@ def match_and_merge(
         match = _find_matching_book(gb["title"], gb["author"], "", None, books, aliases)
         if match is not None:
             report["gpb_matched"] += 1
+            gpb_syn_id = stable_id("gpb", gb["title"], gb["author"])
+            if gpb_syn_id != match["id"]:
+                report["id_aliases"][gpb_syn_id] = match["id"]
             if "gpb" not in match["sources"]:
                 match["sources"].append("gpb")
             if not match.get("cover_path") and gb.get("cover_path"):
                 match["cover_path"] = gb["cover_path"]
+            hl_dates = [h["created_at"] for h in gb["highlights"] if h.get("created_at")]
+            if match["shelf"] in ("currently-reading", "read") and not match.get("date_started") and hl_dates:
+                match["date_started"] = min(hl_dates)[:10]
+            if match["shelf"] == "to-read" and gb["highlights"]:
+                # Goodreads is source of truth: preserve shelf, attach all highlights, and flag mismatch
+                report["gpb_shelf_mismatches"].append({
+                    "book_id": match["id"],
+                    "title": match["title"],
+                    "shelf": match["shelf"],
+                    "gpb_highlights": len(gb["highlights"]),
+                    "latest_highlight_at": max(hl_dates)[:10] if hl_dates else "",
+                })
             _merge_highlights(match, gb["highlights"])
         else:
             # Play Books book not yet in Goodreads — add only if it has highlights
             if gb["highlights"]:
                 hl_dates = [h["created_at"] for h in gb["highlights"] if h.get("created_at")]
+                earliest_hl = min(hl_dates)[:10] if hl_dates else ""
+                latest_hl = max(hl_dates)[:10] if hl_dates else ""
+                # Highlights strictly after the latest Goodreads CSV export indicate an active reading
+                # not yet logged on Goodreads (avoid assuming it's finished). Older pre-cutoff ones remain 'read'.
+                is_active_post_export = bool(latest_hl and gr_export_cutoff and latest_hl > gr_export_cutoff)
+                shelf = "currently-reading" if is_active_post_export else "read"
                 new_b = {
                     "id": stable_id("gpb", gb["title"], gb["author"]),
                     "goodreads_id": None,
@@ -246,7 +272,7 @@ def match_and_merge(
                     "publisher": gb.get("publisher", ""),
                     "binding": "Google Play Books",
                     "platform": "Google Play Libros",
-                    "shelf": "read",
+                    "shelf": shelf,
                     "custom_shelves": ["solo-play-libros"],
                     "my_rating": 0,
                     "decimal_rating": None,
@@ -255,10 +281,10 @@ def match_and_merge(
                     "pages": None,
                     "year_published": None,
                     "original_pub_year": None,
-                    "date_read": max(hl_dates)[:10] if hl_dates else "",
-                    "date_added": min(hl_dates)[:10] if hl_dates else "",
-                    "date_started": min(hl_dates)[:10] if hl_dates else "",
-                    "read_count": 1,
+                    "date_read": "" if is_active_post_export else latest_hl,
+                    "date_added": earliest_hl,
+                    "date_started": earliest_hl,
+                    "read_count": 0 if is_active_post_export else 1,
                     "my_review": "",
                     "private_notes": "",
                     "synopsis": "",

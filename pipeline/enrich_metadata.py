@@ -722,6 +722,37 @@ def enrich_books(books: List[Dict], skip_network: bool = False, download_covers:
         if stats["api_authors_fetched"] > 0:
             save_json(cache_path, cache)
 
+        # 2b. Backfill missing synopses (Goodreads edition first, then Open Library / Google Books)
+        from goodreads_fetch import fetch_synopsis_for_book
+        need_syn = []
+        for b in books:
+            key = b.get("isbn13") or b["id"]
+            bcache = cache["books"].get(key) or {}
+            has_syn = bool((b.get("synopsis") or "").strip() or (bcache.get("synopsis") or "").strip() or ((bcache.get("gb") or {}).get("synopsis") or "").strip())
+            if not has_syn and not bcache.get("synopsis_checked"):
+                need_syn.append((key, b))
+        if need_syn:
+            print(f"  [Enrich] Buscando sinopsis faltantes para {len(need_syn)} libros...")
+
+            def _worker_syn(item):
+                key, b = item
+                syn, src = fetch_synopsis_for_book(b)
+                return key, syn, src
+
+            syn_count = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+                for key, syn, src in ex.map(_worker_syn, need_syn):
+                    ent = cache["books"].setdefault(key, {})
+                    if syn:
+                        ent["synopsis"] = syn
+                        ent["synopsis_source"] = src
+                        syn_count += 1
+                    ent["synopsis_checked"] = True
+                    if syn_count and syn_count % 25 == 0:
+                        save_json(cache_path, cache)
+            save_json(cache_path, cache)
+            stats["synopses_fetched"] = syn_count
+
     # 3. Apply cached metadata + download missing covers
     cover_jobs: List[Tuple[Dict, str, str]] = []
     for b in books:
@@ -730,9 +761,11 @@ def enrich_books(books: List[Dict], skip_network: bool = False, download_covers:
         gb = bcache.get("gb") or {}
         ol = bcache.get("ol") or {}
 
-        # Synopsis
-        if not b.get("synopsis") and gb.get("synopsis"):
-            b["synopsis"] = gb["synopsis"].strip()
+        # Synopsis (prefer cached synopsis from Goodreads/OL/GB, then legacy gb.synopsis)
+        if not b.get("synopsis"):
+            cached_syn = (bcache.get("synopsis") or gb.get("synopsis") or "").strip()
+            if cached_syn:
+                b["synopsis"] = cached_syn
 
         # Raw tags from Google Books categories + Open Library subjects
         extra_tags = list(gb.get("categories") or []) + list(ol.get("subjects") or [])

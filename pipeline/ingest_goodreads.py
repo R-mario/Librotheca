@@ -25,6 +25,36 @@ def find_latest_goodreads_csv(base_dir: str = LECTURAS_DIR) -> Optional[str]:
     return files[-1]
 
 
+def _load_fallback_average_ratings(base_dir: str, exclude_path: Optional[str] = None) -> Dict[str, float]:
+    """Load Average Rating by Goodreads Book Id from older CSV exports (newest wins)."""
+    files = glob.glob(os.path.join(base_dir, "goodreads_library_export_*.csv"))
+    files.sort(key=lambda p: (_parse_export_mmyy(p), os.path.getmtime(p)))
+    exclude_abs = os.path.abspath(exclude_path) if exclude_path else None
+    fallback: Dict[str, float] = {}
+    for fp in files:
+        if exclude_abs and os.path.abspath(fp) == exclude_abs:
+            continue
+        try:
+            with open(fp, "r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.DictReader(f)
+                if not reader.fieldnames or "Average Rating" not in reader.fieldnames:
+                    continue
+                for row in reader:
+                    gid = (row.get("Book Id") or "").strip()
+                    raw_avg = (row.get("Average Rating") or "").strip().replace(",", ".")
+                    if not gid or not raw_avg:
+                        continue
+                    try:
+                        val = float(raw_avg)
+                    except ValueError:
+                        continue
+                    if 0.0 < val <= 5.0:
+                        fallback[gid] = round(val, 2)
+        except Exception:
+            continue
+    return fallback
+
+
 def clean_review_html(raw: str) -> str:
     if not raw:
         return ""
@@ -112,6 +142,8 @@ def ingest_goodreads(base_dir: str = LECTURAS_DIR) -> Tuple[List[Dict], str]:
     if not latest_csv:
         raise FileNotFoundError(f"No se encontró goodreads_library_export_*.csv en {base_dir}")
 
+    fallback_avg_ratings = _load_fallback_average_ratings(base_dir, exclude_path=latest_csv)
+
     books: List[Dict] = []
     with open(latest_csv, "r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -129,7 +161,16 @@ def ingest_goodreads(base_dir: str = LECTURAS_DIR) -> Tuple[List[Dict], str]:
                 raw_rating_float = 0.0
             my_rating = int(round(raw_rating_float))
             avg_rating_str = (row.get("Average Rating") or "").strip().replace(",", ".")
-            avg_rating = float(avg_rating_str) if avg_rating_str else None
+            avg_rating = None
+            if avg_rating_str:
+                try:
+                    parsed_avg = float(avg_rating_str)
+                    if 0.0 < parsed_avg <= 5.0:
+                        avg_rating = round(parsed_avg, 2)
+                except ValueError:
+                    avg_rating = None
+            if avg_rating is None:
+                avg_rating = fallback_avg_ratings.get(gr_id)
             pages_str = (row.get("Number of Pages") or "").strip()
             pages = int(float(pages_str)) if re.match(r"^\d+(\.\d+)?$", pages_str) else None
 

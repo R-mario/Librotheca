@@ -7,7 +7,7 @@ import re
 import zipfile
 from typing import Dict, List, Tuple
 
-from utils import LECTURAS_DIR, norm_text, norm_title_core, stable_id
+from utils import CACHE_DIR, LECTURAS_DIR, norm_text, norm_title_core, stable_id
 
 
 def _clean_utc_ts(raw: str) -> str:
@@ -44,8 +44,14 @@ def find_gdpr_zips(base_dir: str = LECTURAS_DIR) -> List[str]:
     patterns = [
         os.path.join(base_dir, "Goodreads_personal_data*.zip"),
         os.path.join(base_dir, "goodreads_personal_data*.zip"),
-        os.path.join(base_dir, "Biblioteca_App", "cache", "Goodreads_personal_data*.zip"),
     ]
+    if os.path.abspath(base_dir) == os.path.abspath(LECTURAS_DIR):
+        patterns.extend([
+            os.path.join(CACHE_DIR, "Goodreads_personal_data*.zip"),
+            os.path.join(CACHE_DIR, "goodreads_personal_data*.zip"),
+        ])
+    else:
+        patterns.append(os.path.join(base_dir, "Biblioteca_App", "cache", "Goodreads_personal_data*.zip"))
     found = []
     for pat in patterns:
         found.extend(glob.glob(pat))

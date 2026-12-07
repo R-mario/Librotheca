@@ -79,10 +79,15 @@ window.LibraryAnalytics = (function () {
   function render(books, analytics, openBookFn) {
     clearCharts();
     const T = themeTokens();
+    const isMobile = window.innerWidth <= 640;
+    const shortLbl = (s, max) => {
+      const str = String(s ?? "");
+      return str.length > max ? str.slice(0, max - 1) + "…" : str;
+    };
 
     if (typeof Chart !== "undefined") {
       Chart.defaults.font.family = '"IBM Plex Mono", ui-monospace, SFMono-Regular, monospace';
-      Chart.defaults.font.size = 11.5;
+      Chart.defaults.font.size = isMobile ? 10.5 : 11.5;
       Chart.defaults.color = T.muted;
     }
 
@@ -95,6 +100,7 @@ window.LibraryAnalytics = (function () {
     }
 
     const tooltipCommon = {
+      confine: true,
       backgroundColor: T.bgTooltip,
       borderColor: T.borderTooltip,
       borderWidth: 1,
@@ -200,7 +206,7 @@ window.LibraryAnalytics = (function () {
     mkChart("ch-genres", {
       type: "bar",
       data: {
-        labels: genreEntries.map(([g]) => g),
+        labels: genreEntries.map(([g]) => isMobile ? shortLbl(g, 18) : g),
         datasets: [
           {
             label: "Libros leídos",
@@ -254,7 +260,7 @@ window.LibraryAnalytics = (function () {
             return `<strong>${esc(d.name)}</strong><br/>${esc(d.author)}<br/>${d.value[0]} págs., nota <b>${d.value[1]}</b><br/><span style="opacity:.7">${esc(d.genre)}</span>`;
           },
         },
-        grid: { left: 46, right: 20, top: 18, bottom: 40 },
+        grid: { left: isMobile ? 38 : 46, right: isMobile ? 14 : 20, top: 18, bottom: 40 },
         xAxis: {
           name: "Páginas",
           nameLocation: "middle",
@@ -415,7 +421,7 @@ window.LibraryAnalytics = (function () {
             return `<strong>${esc(d.name)}</strong><br/>${esc(d.author)}<br/>${refLabel}: <b>${d.value[0]}</b>, Tu nota: <b>${d.value[1]}</b><br/>Diferencia: <b>${sign}${d.value[2]}</b>`;
           },
         },
-        grid: { left: 48, right: 24, top: 34, bottom: 42 },
+        grid: { left: isMobile ? 38 : 48, right: isMobile ? 14 : 24, top: 34, bottom: 42 },
         xAxis: {
           name: refLabel,
           nameLocation: "middle",
@@ -497,8 +503,8 @@ window.LibraryAnalytics = (function () {
         ...tooltipCommon,
         formatter: p => `${days[p.data[1]]}, <b>${hours[p.data[0]]}</b><br/>${p.data[2]} subrayados`,
       },
-      grid: { left: 42, right: 16, top: 14, bottom: 48 },
-      xAxis: { type: "category", data: hours, axisLabel: { color: T.muted, interval: 1, fontSize: 10 }, splitArea: { show: false } },
+      grid: { left: isMobile ? 34 : 42, right: isMobile ? 10 : 16, top: 14, bottom: 48 },
+      xAxis: { type: "category", data: hours, axisLabel: { color: T.muted, interval: isMobile ? 3 : 1, fontSize: 10 }, splitArea: { show: false } },
       yAxis: { type: "category", data: days, axisLabel: { color: T.muted } },
       visualMap: {
         min: 0,
@@ -588,7 +594,7 @@ window.LibraryAnalytics = (function () {
     mkChart("ch-speed", {
       type: "bar",
       data: {
-        labels: spGenres.map(([g]) => g),
+        labels: spGenres.map(([g]) => isMobile ? shortLbl(g, 18) : g),
         datasets: [{
           label: "Páginas / hora",
           data: spGenres.map(([, v]) => v),
@@ -616,7 +622,7 @@ window.LibraryAnalytics = (function () {
     mkChart("ch-density", {
       type: "bar",
       data: {
-        labels: denseBooks.map(b => b.title.length > 34 ? b.title.slice(0, 32) + "…" : b.title),
+        labels: denseBooks.map(b => shortLbl(b.title, isMobile ? 20 : 34)),
         datasets: [{
           label: "Subrayados / 100 páginas",
           data: denseBooks.map(b => b.highlight_density),
@@ -771,7 +777,7 @@ window.LibraryAnalytics = (function () {
     mkChart("ch-tbr-vs-read", {
       type: "bar",
       data: {
-        labels: topAllG,
+        labels: topAllG.map(g => isMobile ? shortLbl(g, 18) : g),
         datasets: [
           { label: "% en leídos", data: topAllG.map(g => +((anti.read_genres[g] || 0) / totalRead * 100).toFixed(1)), backgroundColor: T.primary, borderRadius: 3 },
           { label: "% en pendientes", data: topAllG.map(g => +((anti.tbr_genres[g] || 0) / totalTbr * 100).toFixed(1)), backgroundColor: T.secondarySoft, borderRadius: 3 },
@@ -811,15 +817,15 @@ window.LibraryAnalytics = (function () {
         series: [{
           type: "sankey",
           left: 10,
-          right: 205,
+          right: isMobile ? 112 : 205,
           top: 10,
           bottom: 10,
           emphasis: { focus: "adjacency" },
-          nodeGap: 12,
+          nodeGap: isMobile ? 8 : 12,
           label: {
             color: T.textSec,
-            fontSize: 11,
-            width: 190,
+            fontSize: isMobile ? 10 : 11,
+            width: isMobile ? 104 : 190,
             overflow: "truncate",
             formatter: p => stripPrefix(p.name),
           },
@@ -1065,7 +1071,7 @@ window.LibraryAnalytics = (function () {
     mkChart("ch-lang-genres", {
       type: "bar",
       data: {
-        labels: lGenres,
+        labels: lGenres.map(g => isMobile ? shortLbl(g, 18) : g),
         datasets: activeLangs.map(lg => ({
           label: langName(lg),
           data: lGenres.map(g => (lc.by_genre[g] && lc.by_genre[g][lg]) || 0),

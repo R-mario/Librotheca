@@ -7,7 +7,8 @@ import time
 import urllib.request
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LECTURAS_DIR = os.path.dirname(PROJECT_ROOT)
+sys.path.insert(0, os.path.join(PROJECT_ROOT, "pipeline"))
+from utils import LECTURAS_DIR  # noqa: E402
 DB_PATH = os.path.join(PROJECT_ROOT, "data", "library.db")
 VAULT_BOOKS_DIR = os.path.join(PROJECT_ROOT, "vault", "Libros")
 MANUAL_EDITS_PATH = os.path.join(PROJECT_ROOT, "data", "manual_edits.json")
@@ -111,7 +112,7 @@ def check_api_endpoints():
         with urllib.request.urlopen(base + "/") as r:
             assert r.status == 200
             html = r.read().decode("utf-8")
-            assert "Mi Libroteca" in html
+            assert "Librotheca" in html
 
         # GET /api/library
         lib = json.loads(urllib.request.urlopen(base + "/api/library").read().decode("utf-8"))
@@ -141,6 +142,7 @@ def check_api_endpoints():
         assert "series" in lib["analytics"]
         assert "wrapped" in lib["analytics"]
         assert "activity_calendar" in lib["analytics"]
+        assert "monthly_timeline" in lib["analytics"]
         assert "gantt_reads" in lib["analytics"]
 
         hcdiff = json.loads(urllib.request.urlopen(base + "/api/hardcover/diff").read().decode("utf-8"))

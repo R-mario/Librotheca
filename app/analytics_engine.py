@@ -1,9 +1,15 @@
+import json
+import os
 import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from typing import Dict, List
 
-SERIES_ALIASES = {
+_APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SERIES_ALIASES_PATH = os.path.join(_APP_ROOT, "config", "series_aliases.json")
+_SERIES_IGNORE_PATH = os.path.join(_APP_ROOT, "config", "series_ignore.json")
+
+DEFAULT_SERIES_ALIASES = {
     "the stormlight archive": "El archivo de las tormentas",
     "el archivo de las tormentas": "El archivo de las tormentas",
     "mistborn": "Nacidos de la bruma",
@@ -32,6 +38,22 @@ SERIES_ALIASES = {
     "harry potter": "Harry Potter",
     "los diablos": "Los diablos",
 }
+
+
+def load_series_aliases() -> Dict[str, str]:
+    aliases = dict(DEFAULT_SERIES_ALIASES)
+    if os.path.isfile(_SERIES_ALIASES_PATH):
+        try:
+            with open(_SERIES_ALIASES_PATH, "r", encoding="utf-8") as f:
+                custom = json.load(f)
+            if isinstance(custom, dict):
+                aliases.update({str(k).lower(): str(v) for k, v in custom.items() if k and v})
+        except Exception:
+            pass
+    return aliases
+
+
+SERIES_ALIASES = load_series_aliases()
 
 STOPWORDS = {
     "que", "los", "las", "del", "una", "uno", "por", "con", "para", "como", "pero", "más", "mas",
@@ -101,6 +123,81 @@ def compute_activity_calendar(books: List[Dict], highlights: List[Dict], progres
             "total_progress": sum(v["progress"] for v in days_in_yr.values()),
             "total_finished": sum(v["finished"] for v in days_in_yr.values()),
             "busiest_day": busiest,
+        }
+
+    return {"years": years, "by_year": by_year}
+
+
+def compute_monthly_timeline(books: List[Dict]) -> Dict:
+    """Group finished books by year and month (1-12) for the monthly cover timeline."""
+    by_yr_month = defaultdict(lambda: defaultdict(list))
+
+    for b in books:
+        if b.get("shelf") != "read":
+            continue
+        dr = (b.get("date_read") or "").strip()
+        m = re.match(r"^(\d{4})-(\d{2})", dr)
+        if not m:
+            continue
+        yr = m.group(1)
+        mo = int(m.group(2))
+        if not (1 <= mo <= 12):
+            continue
+        by_yr_month[yr][mo].append({
+            "id": b["id"],
+            "title": b.get("title") or "",
+            "author": b.get("author") or "",
+            "cover_path": b.get("cover_path"),
+            "date_read": dr[:10],
+            "pages": b.get("pages") or 0,
+            "decimal_rating": b.get("decimal_rating"),
+            "my_rating": b.get("my_rating"),
+            "primary_genre": b.get("primary_genre"),
+            "platform": b.get("platform"),
+        })
+
+    years = sorted(by_yr_month.keys(), reverse=True)
+    by_year: Dict[str, Dict] = {}
+
+    for yr in years:
+        months_list = []
+        total_books = 0
+        total_pages = 0
+        active_months = 0
+        best_month = None
+
+        for mo in range(1, 13):
+            mlist = sorted(
+                by_yr_month[yr].get(mo, []),
+                key=lambda x: (x["date_read"], x["title"].lower()),
+            )
+            cnt = len(mlist)
+            pages = sum(x["pages"] for x in mlist)
+            rated = [x["decimal_rating"] for x in mlist if x.get("decimal_rating")]
+            avg_r = round(sum(rated) / len(rated), 2) if rated else None
+
+            if cnt > 0:
+                active_months += 1
+                total_books += cnt
+                total_pages += pages
+                if best_month is None or (cnt, pages) > (best_month["books_count"], best_month["pages"]):
+                    best_month = {"month": mo, "books_count": cnt, "pages": pages}
+
+            months_list.append({
+                "month": mo,
+                "books_count": cnt,
+                "pages": pages,
+                "avg_rating": avg_r,
+                "books": mlist,
+            })
+
+        by_year[yr] = {
+            "year": yr,
+            "total_books": total_books,
+            "total_pages": total_pages,
+            "active_months": active_months,
+            "best_month": best_month,
+            "months": months_list,
         }
 
     return {"years": years, "by_year": by_year}
@@ -216,36 +313,93 @@ def compute_gantt_reads(books: List[Dict]) -> List[Dict]:
     return items[:45]
 
 
+def _load_series_ignore() -> set:
+    raw = []
+    if os.path.isfile(_SERIES_IGNORE_PATH):
+        try:
+            with open(_SERIES_IGNORE_PATH, "r", encoding="utf-8") as f:
+                raw = json.load(f) or []
+        except Exception:
+            raw = []
+    return {" ".join(re.sub(r"[^a-záéíóúüñ0-9\s]", " ", str(x).lower()).split()) for x in raw if x}
+
+
 def compute_series(books: List[Dict]) -> List[Dict]:
-    """Parse and unify bilingual series/sagas from book titles."""
+    """Detect sagas/series and unify bilingual names.
+
+    Sources, in priority order:
+      1. Hardcover series metadata (series_name / series_position / series_total / series_catalog),
+         fetched by the pipeline for every book matched in Hardcover.
+      2. Goodreads-style title tag "Título (Serie, #N)".
+    Names are unified through config/series_aliases.json; sagas listed in
+    config/series_ignore.json are hidden.
+    """
+    series_aliases = load_series_aliases()
+    ignored = _load_series_ignore()
     series_map = defaultdict(list)
+    series_totals: Dict[str, int] = {}
+    series_catalogs: Dict[str, Dict[str, str]] = {}
     pat = re.compile(r"\(([^()]+?)(?:,\s*|\s+)#(\d+(?:\.\d+)?)\)\s*$")
     pat_alt = re.compile(r"\(([^()]+?)\s+(\d+)\)")
 
-    for b in books:
-        title = b.get("title") or ""
-        m = pat.search(title)
-        if m:
-            raw_series = m.group(1).strip()
-            num = float(m.group(2))
-        else:
-            m2 = pat_alt.search(title)
-            if not m2:
-                continue
-            raw_series = m2.group(1).strip()
-            num = float(m2.group(2))
+    def _norm_key(name: str) -> str:
+        k = re.sub(r"[^a-záéíóúüñ0-9\s]", " ", name.lower())
+        return " ".join(k.split())
 
-        key_norm = re.sub(r"[^a-záéíóúüñ0-9\s]", " ", raw_series.lower())
-        key_norm = " ".join(key_norm.split())
-        canon = SERIES_ALIASES.get(key_norm) or SERIES_ALIASES.get(raw_series.lower()) or raw_series
+    def _alias(name: str):
+        return series_aliases.get(_norm_key(name)) or series_aliases.get(name.lower())
+
+    def _title_tag(title: str):
+        m = pat.search(title) or pat_alt.search(title)
+        if not m:
+            return None
+        return m.group(1).strip(), float(m.group(2))
+
+    # Learn equivalences between Hardcover names and title tags (e.g. "The Mistborn Saga"
+    # <-> "Mistborn" -> alias "Nacidos de la bruma") so every book lands in the same saga.
+    hc_to_canon: Dict[str, str] = {}
+    tag_to_canon: Dict[str, str] = {}
+    for b in books:
+        hc_name = (b.get("series_name") or "").strip()
+        tag = _title_tag(b.get("title") or "")
+        if hc_name and tag:
+            canon = _alias(hc_name) or _alias(tag[0]) or hc_name
+            hc_to_canon.setdefault(_norm_key(hc_name), canon)
+            tag_to_canon.setdefault(_norm_key(tag[0]), canon)
+
+    for b in books:
+        hc_name = (b.get("series_name") or "").strip()
+        hc_pos = b.get("series_position")
+        tag = _title_tag(b.get("title") or "")
+        if hc_name and hc_pos is not None:
+            canon = hc_to_canon.get(_norm_key(hc_name)) or _alias(hc_name) or hc_name
+            num = float(hc_pos)
+        elif tag:
+            raw_series, num = tag
+            canon = tag_to_canon.get(_norm_key(raw_series)) or _alias(raw_series) or raw_series
+        else:
+            continue
+        if _norm_key(canon) in ignored or (hc_name and _norm_key(hc_name) in ignored):
+            continue
         series_map[canon].append((num, b))
+        tot = b.get("series_total")
+        if hc_name and tot:
+            series_totals[canon] = max(series_totals.get(canon, 0), int(tot))
+        cat = b.get("series_catalog")
+        if hc_name and isinstance(cat, dict) and len(cat) > len(series_catalogs.get(canon, {})):
+            series_catalogs[canon] = cat
 
     series_list = []
     for sname, entries in series_map.items():
-        if len(entries) < 2:
-            continue
+        known_total = series_totals.get(sname) or 0
+        positions = {num for num, _ in entries}
+        has_read = any(b.get("shelf") in ("read", "currently-reading") for _, b in entries)
+        # Show sagas with 2+ installments in the library, or a single one you have read
+        # when Hardcover says the saga continues (skip huge publisher collections).
+        if len(positions) < 2:
+            if known_total < 2 or not has_read or known_total > 40:
+                continue
         entries.sort(key=lambda x: (x[0], x[1].get("original_pub_year") or 9999))
-        # Deduplicate same installment number if duplicate entries existed
         items = []
         for num, b in entries:
             items.append({
@@ -263,14 +417,26 @@ def compute_series(books: List[Dict]) -> List[Dict]:
         read_items = [x for x in items if x["shelf"] == "read"]
         rated = [x["decimal_rating"] for x in read_items if x.get("decimal_rating")]
         next_unread = next((x for x in items if x["shelf"] != "read"), None)
+        lib_positions = {x["num"] for x in items}
+        main_positions = {p for p in lib_positions if isinstance(p, int) and p >= 1}
+        extra_positions = lib_positions - main_positions  # novellas (#2.5), prequels (#0.5)...
+        main_total = max(known_total, max(main_positions) if main_positions else 0)
+        total = max(len(lib_positions), main_total + len(extra_positions))
+        missing = [n for n in range(1, main_total + 1) if n not in lib_positions]
+        n_read = len({x["num"] for x in read_items})
+        catalog = series_catalogs.get(sname) or {}
+        next_missing = missing[0] if missing else None
         series_list.append({
             "name": sname,
             "author": items[0]["author"],
-            "total": len(items),
-            "read": len(read_items),
-            "pct": round(len(read_items) / len(items) * 100),
+            "total": total,
+            "in_library": len(lib_positions),
+            "read": n_read,
+            "pct": min(100, round(n_read / total * 100)) if total else 0,
             "avg_rating": round(sum(rated) / len(rated), 2) if rated else None,
             "next_unread": next_unread,
+            "next_missing": next_missing,
+            "next_missing_title": catalog.get(str(next_missing)) if next_missing else None,
             "books": items,
         })
 

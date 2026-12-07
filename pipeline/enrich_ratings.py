@@ -98,15 +98,17 @@ def _extract_hc_genres(cached_tags) -> List[Tuple[str, int]]:
     return out[:8]
 
 
-def _batch_fetch_hc_book_details(book_ids: List[int], token: str) -> Tuple[Dict[int, List[Tuple[str, int]]], Dict[int, Optional[int]]]:
+def _batch_fetch_hc_book_details(book_ids: List[int], token: str) -> Tuple[Dict[int, List[Tuple[str, int]]], Dict[int, Optional[int]], Dict[int, str]]:
     genres_out: Dict[int, List[Tuple[str, int]]] = {}
     pages_out: Dict[int, Optional[int]] = {}
+    desc_out: Dict[int, str] = {}
     unique = sorted({int(x) for x in book_ids if x})
     query = """
     query($ids: [Int!]) {
       books(where: {id: {_in: $ids}}) {
         id
         pages
+        description
         cached_tags
         editions(where: {pages: {_gt: 0}}, limit: 15) {
           pages
@@ -115,6 +117,7 @@ def _batch_fetch_hc_book_details(book_ids: List[int], token: str) -> Tuple[Dict[
       }
     }
     """
+    from goodreads_fetch import clean_html_text
     for i in range(0, len(unique), 45):
         chunk = unique[i:i + 45]
         res = hc_graphql(query, {"ids": chunk}, token=token, timeout=20)
@@ -123,6 +126,9 @@ def _batch_fetch_hc_book_details(book_ids: List[int], token: str) -> Tuple[Dict[
         for bk in res["data"].get("books") or []:
             bid = int(bk["id"])
             genres_out[bid] = _extract_hc_genres(bk.get("cached_tags"))
+            desc_clean = clean_html_text(str(bk.get("description") or ""))
+            if desc_clean:
+                desc_out[bid] = desc_clean
             eds = bk.get("editions") or []
             print_pages = sorted(
                 int(e["pages"]) for e in eds
@@ -138,7 +144,120 @@ def _batch_fetch_hc_book_details(book_ids: List[int], token: str) -> Tuple[Dict[
             else:
                 pages_out[bid] = None
         time.sleep(0.12)
-    return genres_out, pages_out
+    return genres_out, pages_out, desc_out
+
+
+def _pick_hc_series(book_series) -> Optional[Dict]:
+    """Choose the main series of a Hardcover book (featured first, then any with a position)."""
+    if not isinstance(book_series, list):
+        return None
+    cands = [bs for bs in book_series if isinstance(bs, dict) and (bs.get("series") or {}).get("name")]
+    if not cands:
+        return None
+    cands.sort(key=lambda bs: (
+        0 if bs.get("featured") else 1,
+        0 if bs.get("position") is not None else 1,
+    ))
+    bs = cands[0]
+    ser = bs["series"]
+    pos = bs.get("position")
+    try:
+        pos = float(pos) if pos is not None else None
+    except (TypeError, ValueError):
+        pos = None
+    total = ser.get("primary_books_count") or ser.get("books_count") or None
+    return {
+        "series_id": ser.get("id"),
+        "name": str(ser["name"]).strip(),
+        "position": pos,
+        "total": int(total) if total else None,
+    }
+
+
+def _batch_fetch_hc_series(book_ids: List[int], token: str) -> Dict[int, Optional[Dict]]:
+    """Fetch series membership (name, position, total books) for Hardcover book ids."""
+    out: Dict[int, Optional[Dict]] = {}
+    unique = sorted({int(x) for x in book_ids if x})
+    query = """
+    query($ids: [Int!]) {
+      books(where: {id: {_in: $ids}}) {
+        id
+        book_series {
+          position
+          featured
+          series { id name primary_books_count books_count }
+        }
+      }
+    }
+    """
+    for i in range(0, len(unique), 45):
+        chunk = unique[i:i + 45]
+        res = hc_graphql(query, {"ids": chunk}, token=token, timeout=20)
+        if not res or not res.get("data"):
+            continue
+        for bk in res["data"].get("books") or []:
+            out[int(bk["id"])] = _pick_hc_series(bk.get("book_series"))
+        time.sleep(0.12)
+    return out
+
+
+def _batch_fetch_hc_series_catalog(series_ids: List[int], token: str) -> Dict[int, Dict]:
+    """For each Hardcover series: published installments count and a title per position.
+
+    Hardcover's primary_books_count includes announced (unreleased) books, so we count
+    distinct integer positions whose release date is already in the past.
+    """
+    out: Dict[int, Dict] = {}
+    unique = sorted({int(x) for x in series_ids if x})
+    today = time.strftime("%Y-%m-%d")
+    this_year = int(today[:4])
+    query = """
+    query($ids: [Int!]) {
+      series(where: {id: {_in: $ids}}) {
+        id
+        book_series(where: {position: {_is_null: false}}) {
+          position
+          book { title release_date release_year users_count }
+        }
+      }
+    }
+    """
+    for i in range(0, len(unique), 15):
+        chunk = unique[i:i + 15]
+        res = hc_graphql(query, {"ids": chunk}, token=token, timeout=30)
+        if not res or not res.get("data"):
+            continue
+        for ser in res["data"].get("series") or []:
+            best: Dict[str, Tuple[int, str]] = {}
+            published = set()
+            for bs in ser.get("book_series") or []:
+                pos = bs.get("position")
+                bk = bs.get("book") or {}
+                if pos is None or not bk.get("title"):
+                    continue
+                try:
+                    posf = float(pos)
+                except (TypeError, ValueError):
+                    continue
+                if not posf.is_integer() or posf < 1:
+                    continue
+                rd = bk.get("release_date") or ""
+                ry = bk.get("release_year")
+                is_pub = (rd and rd <= today) or (not rd and ry and int(ry) <= this_year)
+                if not is_pub:
+                    continue
+                key = str(int(posf))
+                published.add(key)
+                users = int(bk.get("users_count") or 0)
+                if key not in best or users > best[key][0]:
+                    best[key] = (users, str(bk["title"]).strip())
+            out[int(ser["id"])] = {
+                "published": len(published),
+                "titles": {k: v[1] for k, v in sorted(best.items(), key=lambda kv: int(kv[0]))},
+                "fetched": today,
+            }
+        time.sleep(0.15)
+    return out
 
 
 def fetch_hardcover_my_library(token: Optional[str] = None) -> Tuple[Optional[Dict], List[Dict]]:
@@ -364,35 +483,51 @@ def _fetch_gb_rating(book: Dict) -> Dict:
 def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_network: bool = False) -> Dict:
     """
     Enrich books with:
-      1. Hardcover (@mari0 personal library + community rating, votes, moods, slug)
+      1. Hardcover (personal library + community rating, votes, moods, slug)
       2. Open Library community ratings
       3. Google Books community ratings
     All results cached in cache/ratings_cache.json for instant re-runs.
     """
     cache_path = os.path.join(CACHE_DIR, "ratings_cache.json")
-    cache = load_json(cache_path, {"hc_profile": None, "hc_my_books": [], "hc_by_key": {}, "ol_by_key": {}, "gb_by_key": {}})
+    cache = load_json(
+        cache_path,
+        {"hc_profile": None, "hc_my_books": [], "hc_by_key": {}, "ol_by_key": {}, "gb_by_key": {}, "gr_by_id": {}},
+    )
     cache.setdefault("hc_by_key", {})
     cache.setdefault("ol_by_key", {})
     cache.setdefault("gb_by_key", {})
+    cache.setdefault("gr_by_id", {})
+
+    # Reuse any Goodreads average_rating already cached in goodreads_reviews_cache.json
+    gr_rev_cache = load_json(os.path.join(CACHE_DIR, "goodreads_reviews_cache.json"), {})
+    if isinstance(gr_rev_cache, dict):
+        for gid_k, entry in gr_rev_cache.items():
+            if isinstance(entry, dict) and entry.get("average_rating") and gid_k not in cache["gr_by_id"]:
+                cache["gr_by_id"][gid_k] = {
+                    "rating": round(float(entry["average_rating"]), 2),
+                    "count": int(entry.get("ratings_count") or 0),
+                }
 
     token = get_hardcover_token()
     stats = {
         "hc_username": None,
         "hc_my_books_count": 0,
         "hc_matched": 0,
+        "gr_rated": 0,
+        "gr_fetched": 0,
         "ol_rated": 0,
         "gb_rated": 0,
     }
 
     if not skip_network and token:
-        print("  [Ratings] Sincronizando tu biblioteca de Hardcover (@mari0)...")
+        print("  [Ratings] Sincronizando tu biblioteca personal de Hardcover...")
         prof, my_hc = fetch_hardcover_my_library(token)
         if prof:
             cache["hc_profile"] = prof
             cache["hc_my_books"] = my_hc
             save_json(cache_path, cache)
 
-    # Index @mari0's Hardcover user_books for fast matching
+    # Index user's Hardcover user_books for fast matching
     my_hc_list = cache.get("hc_my_books") or []
     hc_profile = cache.get("hc_profile")
     if hc_profile:
@@ -411,7 +546,7 @@ def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_networ
         if nc and nc not in hc_by_title:
             hc_by_title[nc] = item
 
-    # Match each book to @mari0's Hardcover first
+    # Match each book to user's Hardcover library first
     need_hc_lookup = []
     for b in books:
         hit = None
@@ -492,6 +627,40 @@ def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_networ
                     cache["gb_by_key"][ck] = res
             save_json(cache_path, cache)
 
+        # Goodreads community ratings fallback when the latest CSV omits Average Rating
+        need_gr_ids = sorted({
+            str(b.get("goodreads_id") or "").strip()
+            for b in books
+            if not b.get("average_rating")
+            and str(b.get("goodreads_id") or "").strip().isdigit()
+            and str(b.get("goodreads_id") or "").strip() not in cache["gr_by_id"]
+        })
+        if need_gr_ids:
+            from goodreads_fetch import fetch_goodreads_page_data
+
+            print(f"  [Ratings] Consultando notas de Goodreads para {len(need_gr_ids)} libros...")
+            today_str = time.strftime("%Y-%m-%d")
+
+            def _gr_worker(gid_s: str):
+                data = fetch_goodreads_page_data(gid_s, timeout=14, max_reviews=6)
+                return gid_s, data
+
+            done_gr = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+                for gid_s, data in ex.map(_gr_worker, need_gr_ids):
+                    if data is not None:
+                        cache["gr_by_id"][gid_s] = {
+                            "rating": data.get("average_rating"),
+                            "count": int(data.get("ratings_count") or 0),
+                            "fetched": today_str,
+                        }
+                        if data.get("average_rating"):
+                            stats["gr_fetched"] += 1
+                    done_gr += 1
+                    if done_gr % 25 == 0:
+                        save_json(cache_path, cache)
+            save_json(cache_path, cache)
+
     # Ensure hc_genres & hc_print_pages cached for all matched Hardcover book_ids
     cache.setdefault("hc_genres_by_id", {})
     cache.setdefault("hc_print_pages_by_id", {})
@@ -504,11 +673,47 @@ def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_networ
                 need_ids.append(int(hcid))
         if need_ids:
             print(f"  [Ratings] Obteniendo géneros y páginas impresas de Hardcover en lote para {len(set(need_ids))} libros...")
-            fetched_g, fetched_p = _batch_fetch_hc_book_details(need_ids, token)
+            fetched_g, fetched_p, fetched_d = _batch_fetch_hc_book_details(need_ids, token)
+            cache.setdefault("hc_desc_by_id", {})
             for bid_int, glist in fetched_g.items():
                 cache["hc_genres_by_id"][str(bid_int)] = glist
             for bid_int, pval in fetched_p.items():
                 cache["hc_print_pages_by_id"][str(bid_int)] = pval
+            for bid_int, dval in fetched_d.items():
+                cache["hc_desc_by_id"][str(bid_int)] = dval
+            save_json(cache_path, cache)
+
+    # Series membership from Hardcover (name, position, total books in the saga)
+    cache.setdefault("hc_series_by_id", {})
+    if not skip_network and token:
+        need_series = sorted({
+            int((b.get("_hc_hit") or {}).get("book_id"))
+            for b in books
+            if (b.get("_hc_hit") or {}).get("book_id")
+            and str((b.get("_hc_hit") or {}).get("book_id")) not in cache["hc_series_by_id"]
+        })
+        if need_series:
+            print(f"  [Ratings] Obteniendo sagas/series de Hardcover para {len(need_series)} libros...")
+            fetched_s = _batch_fetch_hc_series(need_series, token)
+            for bid_int, sinfo in fetched_s.items():
+                cache["hc_series_by_id"][str(bid_int)] = sinfo
+            save_json(cache_path, cache)
+
+    # Per-series catalog (published count + titles per position), refreshed every 30 days
+    cache.setdefault("hc_series_catalog", {})
+    if not skip_network and token:
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - 30 * 86400))
+        need_cat = sorted({
+            int(s["series_id"])
+            for s in cache["hc_series_by_id"].values()
+            if s and s.get("series_id")
+            and (cache["hc_series_catalog"].get(str(s["series_id"])) or {}).get("fetched", "") < cutoff
+        })
+        if need_cat:
+            print(f"  [Ratings] Obteniendo catálogo de {len(need_cat)} sagas en Hardcover...")
+            fetched_c = _batch_fetch_hc_series_catalog(need_cat, token)
+            for sid, cat in fetched_c.items():
+                cache["hc_series_catalog"][str(sid)] = cat
             save_json(cache_path, cache)
 
     # Apply all ratings + moods + hc_genres + canonical print pages for Kindle/eBook editions
@@ -529,6 +734,17 @@ def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_networ
         b["hc_user_status"] = hc.get("user_status")
         b["hc_moods"] = hc.get("moods") or []
         b["hc_genres"] = cache["hc_genres_by_id"].get(str(b["hc_book_id"]), []) if b["hc_book_id"] else []
+        if not (b.get("synopsis") or "").strip() and b["hc_book_id"]:
+            hc_desc = (cache.get("hc_desc_by_id") or {}).get(str(b["hc_book_id"])) or ""
+            if hc_desc.strip():
+                b["synopsis"] = hc_desc.strip()
+
+        sinfo = cache["hc_series_by_id"].get(str(b["hc_book_id"])) if b["hc_book_id"] else None
+        cat = cache["hc_series_catalog"].get(str((sinfo or {}).get("series_id"))) if sinfo else None
+        b["series_name"] = (sinfo or {}).get("name")
+        b["series_position"] = (sinfo or {}).get("position")
+        b["series_total"] = ((cat or {}).get("published") or (sinfo or {}).get("total")) if sinfo else None
+        b["series_catalog"] = (cat or {}).get("titles") or {}
 
         # Replace Kindle/eBook/missing page counts with Hardcover canonical print edition (Hardcover/Paperback)
         bind_low = (b.get("binding") or "").lower().strip()
@@ -550,6 +766,17 @@ def enrich_multi_ratings(books: List[Dict], aliases: Dict[str, str], skip_networ
         b["gb_rating"] = gb.get("rating")
         b["gb_ratings_count"] = gb.get("count") or 0
 
+        gid_str = str(b.get("goodreads_id") or "").strip()
+        if not b.get("average_rating") and gid_str:
+            gr_hit = cache["gr_by_id"].get(gid_str) or {}
+            if gr_hit.get("rating"):
+                b["average_rating"] = round(float(gr_hit["rating"]), 2)
+
+        if b.get("decimal_rating") and b.get("average_rating"):
+            b["rating_delta"] = round(float(b["decimal_rating"]) - float(b["average_rating"]), 2)
+
+        if b.get("average_rating"):
+            stats["gr_rated"] += 1
         if b["hc_book_id"]:
             stats["hc_matched"] += 1
         if b["ol_rating"]:

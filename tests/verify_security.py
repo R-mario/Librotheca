@@ -104,7 +104,7 @@ def test_strict_read_only_and_hardening():
         sample_id = lib["books"][0]["id"]
 
         # Admin GET endpoints blocked
-        for ep in ("/api/pipeline/status", "/api/covers/status", "/api/hardcover/diff"):
+        for ep in ("/api/pipeline/status", "/api/covers/status", "/api/hardcover/diff", "/api/zlibrary/status"):
             st, _, _ = _req(opener, "GET", base + ep)
             assert st == 403, f"Expected 403 on {ep}, got {st}"
 
@@ -112,6 +112,10 @@ def test_strict_read_only_and_hardening():
         st, _, _ = _req(opener, "POST", base + "/api/pipeline/run", {})
         assert st == 403
         st, _, _ = _req(opener, "POST", base + "/api/hardcover/pull", {})
+        assert st == 403
+        st, _, _ = _req(opener, "POST", base + "/api/books/" + urllib.parse.quote(sample_id) + "/zlibrary/search", {})
+        assert st == 403
+        st, _, _ = _req(opener, "POST", base + "/api/books/" + urllib.parse.quote(sample_id) + "/zlibrary/download", {"confirmed": True, "zl_id": "1", "zl_hash": "abc"})
         assert st == 403
         st, _, _ = _req(opener, "PATCH", base + "/api/books/" + urllib.parse.quote(sample_id), {"platform": "Kobo"})
         assert st == 403
@@ -206,6 +210,18 @@ def test_admin_and_viewer_passwords():
         assert st == 200
         st, _, _ = _req(admin, "GET", base + "/api/pipeline/status")
         assert st == 200
+        st, _, _ = _req(admin, "GET", base + "/api/zlibrary/status")
+        assert st == 200
+
+        # Z-Library download MUST reject missing explicit confirmation
+        st, _, raw = _req(
+            admin,
+            "POST",
+            base + "/api/books/" + urllib.parse.quote(sample_id) + "/zlibrary/download",
+            {"zl_id": "1", "zl_hash": "abc"},
+        )
+        assert st == 400, f"Expected 400 without confirmed=true, got {st}: {raw}"
+        assert json.loads(raw).get("code") == "confirmation_required"
 
         # Cross-origin write even with admin cookie is blocked by CSRF check
         st, _, _ = _req(

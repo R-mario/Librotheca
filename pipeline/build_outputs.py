@@ -2,13 +2,15 @@ import json
 import os
 import sqlite3
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 
+from match_books import _build_aliases, _find_matching_book
 from utils import (
     COLOR_MAP_HEX,
     DATA_DIR,
     VAULT_BOOKS_DIR,
     VAULT_DIR,
+    get_nonfiction_genres,
     load_json,
     save_json,
     slugify_filename,
@@ -18,6 +20,12 @@ MANUAL_EDITS_PATH = os.path.join(DATA_DIR, "manual_edits.json")
 HIGHLIGHT_META_PATH = os.path.join(DATA_DIR, "highlight_meta.json")
 DB_PATH = os.path.join(DATA_DIR, "library.db")
 JSON_PATH = os.path.join(DATA_DIR, "library.json")
+
+# Source-of-truth policy when reconciling manual web edits against newer Goodreads exports.
+# Currently Goodreads prevails on core reading state; flipping to "web" later reverses precedence.
+DEFAULT_SOURCE_OF_TRUTH = "goodreads"
+GR_OWNED_FIELDS = ("shelf", "date_read", "my_review", "custom_shelves", "decimal_rating")
+WEB_COMPLEMENTARY_FIELDS = ("platform", "private_notes", "primary_genre", "synopsis", "date_started", "language", "pages", "cover_path")
 
 COLOR_LABEL_ES = {
     "yellow": "Amarillo",
@@ -29,61 +37,340 @@ COLOR_LABEL_ES = {
 }
 
 
-def apply_manual_edits(books: List[Dict]) -> List[Dict]:
-    """Overlay user's manual physical-book highlights, notes, reviews, and platform edits."""
-    edits = load_json(MANUAL_EDITS_PATH, {"book_overrides": {}, "manual_highlights": []})
-    overrides = edits.get("book_overrides", {})
-    man_hls = edits.get("manual_highlights", [])
+def _merge_private_notes(gr_notes: str, web_notes: str) -> str:
+    gr_s = (gr_notes or "").strip()
+    web_s = (web_notes or "").strip()
+    if not web_s:
+        return gr_s
+    if not gr_s:
+        return web_s
+    if web_s in gr_s:
+        return gr_s
+    if gr_s in web_s:
+        return web_s
+    return f"{gr_s}\n\n---\n\n{web_s}"
+
+
+def _valid_local_cover(rel_cover: str) -> Optional[str]:
+    if not rel_cover:
+        return None
+    rel_norm = str(rel_cover).replace("\\", "/")
+    abs_cov = os.path.join(os.path.dirname(DATA_DIR), rel_norm)
+    return rel_norm if os.path.isfile(abs_cov) else None
+
+
+def _is_same_gr_export(field_meta: Dict, gr_source: str) -> bool:
+    """True when a web edit was made against the exact same Goodreads CSV currently being rebuilt."""
+    return bool(gr_source and isinstance(field_meta, dict) and field_meta.get("gr_source") == gr_source)
+
+
+def apply_manual_edits(
+    books: List[Dict],
+    *,
+    gr_source: str = "",
+    id_aliases: Optional[Dict[str, str]] = None,
+    source_of_truth: str = DEFAULT_SOURCE_OF_TRUTH,
+    report_out: Optional[Dict] = None,
+) -> List[Dict]:
+    """
+    Reconcile user's manual books, web overrides, physical-book highlights, and reading-diary progress.
+
+    When source_of_truth == "goodreads" (default):
+      - Manual books that now exist in Goodreads are merged into the canonical Goodreads book (no duplicates),
+        carrying over complementary fields, manual highlights, and reading-diary progress entries.
+      - Former synthetic IDs (gpb:*, kobo:*, manual:*) are remapped via id_aliases so overrides/covers/notes
+        are never orphaned when a book is later added to Goodreads.
+      - On Goodreads books, Goodreads prevails on core state (shelf, date_read, custom_shelves, rating, non-empty
+        review) whenever a newer Goodreads CSV is loaded, while preserving web-only complementary layers
+        (covers, synopsis, private_notes, genre, language, platform, date_started, highlights, diary progress)
+        and nuanced decimal refinements within 0.5★ of Goodreads' integer rating.
+    """
+    edits = load_json(MANUAL_EDITS_PATH, {"book_overrides": {}, "book_overrides_meta": {}, "manual_highlights": [], "manual_books": [], "manual_progress": []})
+    overrides = edits.get("book_overrides", {}) or {}
+    overrides_meta = edits.get("book_overrides_meta", {}) or {}
+    man_hls = edits.get("manual_highlights", []) or []
+    man_books = edits.get("manual_books", []) or []
+    man_progs = edits.get("manual_progress", []) or []
+    nf_set = get_nonfiction_genres()
+    aliases = _build_aliases()
+
+    reconcile_report = {
+        "source_of_truth": source_of_truth,
+        "manual_books_merged": [],
+        "id_aliases_applied": [],
+        "gr_prevailed": [],
+        "orphaned_overrides": [],
+    }
 
     by_id = {b["id"]: b for b in books}
-    for bid, ov in overrides.items():
-        if bid not in by_id:
+    id_remap: Dict[str, str] = dict(id_aliases or {})
+
+    # --- 1. Reconcile manual_books (match against Goodreads/Kobo/GPB to prevent duplicates) ---
+    for mb in man_books:
+        if not isinstance(mb, dict) or not mb.get("id"):
             continue
+        mb_id = mb["id"]
+        if mb_id in by_id:
+            continue
+        if mb_id in id_remap and id_remap[mb_id] in by_id:
+            target = by_id[id_remap[mb_id]]
+        else:
+            mb_isbn = (mb.get("isbn13") or mb.get("isbn") or "").strip()
+            target = _find_matching_book(
+                mb.get("title") or "",
+                mb.get("author") or "",
+                mb_isbn,
+                mb.get("goodreads_id"),
+                books,
+                aliases,
+            )
+
+        if target is not None:
+            id_remap[mb_id] = target["id"]
+            reconcile_report["manual_books_merged"].append({
+                "manual_id": mb_id,
+                "canonical_id": target["id"],
+                "title": target["title"],
+                "manual_shelf": mb.get("shelf"),
+                "canonical_shelf": target.get("shelf"),
+            })
+            # Preserve complementary fields non-destructively while Goodreads prevails on core state
+            carried_over = False
+            if (mb.get("private_notes") or "").strip():
+                merged_pn = _merge_private_notes(target.get("private_notes") or "", mb["private_notes"])
+                if merged_pn != (target.get("private_notes") or "").strip():
+                    target["private_notes"] = merged_pn
+                    carried_over = True
+            if (mb.get("my_review") or "").strip() and not (target.get("my_review") or "").strip():
+                target["my_review"] = mb["my_review"].strip()
+                carried_over = True
+            if (mb.get("synopsis") or "").strip() and not (target.get("synopsis") or "").strip():
+                target["synopsis"] = mb["synopsis"].strip()
+                carried_over = True
+            if mb.get("primary_genre") and not target.get("primary_genre"):
+                target["primary_genre"] = mb["primary_genre"]
+                target["is_fiction"] = 0 if mb["primary_genre"] in nf_set else 1
+                carried_over = True
+            if mb.get("date_started") and not target.get("date_started"):
+                target["date_started"] = mb["date_started"]
+                carried_over = True
+            if mb.get("pages") and not target.get("pages"):
+                target["pages"] = int(mb["pages"])
+                carried_over = True
+            if not target.get("cover_path") and mb.get("cover_path"):
+                valid_cov = _valid_local_cover(mb["cover_path"])
+                if valid_cov:
+                    target["cover_path"] = valid_cov
+                    carried_over = True
+            if (
+                mb.get("decimal_rating") is not None
+                and target.get("my_rating")
+                and target["my_rating"] > 0
+                and target.get("decimal_rating") in (None, float(target["my_rating"]))
+                and abs(float(mb["decimal_rating"]) - float(target["my_rating"])) <= 0.5
+            ):
+                target["decimal_rating"] = float(mb["decimal_rating"])
+                carried_over = True
+            if carried_over and "manual" not in (target.get("sources") or []):
+                target.setdefault("sources", []).append("manual")
+            if mb.get("shelf") and target.get("shelf") and mb["shelf"] != target["shelf"]:
+                reconcile_report["gr_prevailed"].append({
+                    "book_id": target["id"],
+                    "title": target["title"],
+                    "field": "shelf",
+                    "web_value": mb["shelf"],
+                    "goodreads_value": target["shelf"],
+                    "reason": "manual_book_merged_into_goodreads",
+                })
+        else:
+            b_copy = dict(mb)
+            b_copy.setdefault("highlights", [])
+            b_copy.setdefault("progress_updates", [])
+            b_copy.setdefault("custom_shelves", [])
+            b_copy.setdefault("genres", [b_copy["primary_genre"]] if b_copy.get("primary_genre") else [])
+            b_copy.setdefault("sources", ["manual"])
+            b_copy.setdefault("hc_moods", [])
+            b_copy.setdefault("shelf", "to-read")
+            if b_copy.get("is_fiction") is None and b_copy.get("primary_genre"):
+                b_copy["is_fiction"] = 0 if b_copy["primary_genre"] in nf_set else 1
+            books.append(b_copy)
+            by_id[b_copy["id"]] = b_copy
+
+    # --- 2. Apply book_overrides (with ID remapping + Goodreads-first conflict resolution) ---
+    for orig_bid, ov in overrides.items():
+        if not isinstance(ov, dict):
+            continue
+        bid = id_remap.get(orig_bid, orig_bid)
+        if bid != orig_bid and bid in by_id:
+            reconcile_report["id_aliases_applied"].append({
+                "old_id": orig_bid,
+                "canonical_id": bid,
+                "title": by_id[bid]["title"],
+            })
+        if bid not in by_id:
+            reconcile_report["orphaned_overrides"].append(orig_bid)
+            continue
+
         b = by_id[bid]
-        for field in ("platform", "my_review", "private_notes", "decimal_rating", "primary_genre", "synopsis", "date_read", "shelf", "language", "pages", "cover_path"):
-            if field in ov and ov[field] is not None:
-                if field == "cover_path":
-                    rel_cov = str(ov[field]).replace("\\", "/")
-                    abs_cov = os.path.join(os.path.dirname(DATA_DIR), rel_cov)
-                    if os.path.isfile(abs_cov):
-                        b["cover_path"] = rel_cov
-                    continue
-                b[field] = int(ov[field]) if field == "pages" else ov[field]
+        is_gr_book = "goodreads" in (b.get("sources") or [])
+        ov_meta = overrides_meta.get(orig_bid) or overrides_meta.get(bid) or {}
+
+        for field in (
+            "platform", "my_review", "private_notes", "decimal_rating", "primary_genre",
+            "synopsis", "date_started", "date_read", "shelf", "language", "pages", "cover_path",
+            "custom_shelves",
+        ):
+            if field not in ov or ov[field] is None:
+                continue
+            if field == "custom_shelves" and not isinstance(ov[field], list):
+                continue
+
+            val = ov[field]
+            field_meta = ov_meta.get(field) if isinstance(ov_meta, dict) else None
+            same_gr = _is_same_gr_export(field_meta, gr_source)
+
+            # A. Always-preserved complementary fields
+            if field == "cover_path":
+                valid_cov = _valid_local_cover(val)
+                if valid_cov:
+                    b["cover_path"] = valid_cov
+                continue
+            if field == "private_notes":
+                if is_gr_book and source_of_truth == "goodreads" and not same_gr:
+                    b["private_notes"] = _merge_private_notes(b.get("private_notes") or "", str(val))
+                else:
+                    b["private_notes"] = val
+                continue
+            if field in ("platform", "primary_genre", "synopsis", "date_started", "language"):
+                b[field] = val
                 if field == "language":
                     b["language_source"] = "manual"
-                if field == "primary_genre":
-                    nf_set = {"Filosofía", "Psicología y Ciencia Cognitiva", "Ciencia y Divulgación", "Política, Economía y Sociedad", "Historia y Memorias"}
-                    b["is_fiction"] = 0 if ov[field] in nf_set else 1
-        if "custom_shelves" in ov and isinstance(ov["custom_shelves"], list):
-            b["custom_shelves"] = ov["custom_shelves"]
+                elif field == "primary_genre":
+                    b["is_fiction"] = 0 if val in nf_set else 1
+                continue
+            if field == "pages":
+                int_pg = int(val)
+                if not is_gr_book or source_of_truth != "goodreads" or same_gr or not b.get("pages"):
+                    b["pages"] = int_pg
+                elif int(b["pages"]) != int_pg:
+                    reconcile_report["gr_prevailed"].append({
+                        "book_id": bid,
+                        "title": b["title"],
+                        "field": "pages",
+                        "web_value": int_pg,
+                        "goodreads_value": b["pages"],
+                        "reason": "goodreads_source_of_truth",
+                    })
+                continue
+
+            # B. Goodreads-owned core fields (shelf, date_read, my_review, custom_shelves, decimal_rating)
+            if not is_gr_book or source_of_truth != "goodreads" or same_gr:
+                b[field] = val
+                continue
+
+            # Goodreads is source of truth and this is a newer Goodreads export (or legacy override without gr_source)
+            if field == "decimal_rating":
+                gr_star = b.get("my_rating") or 0
+                gr_dec = b.get("decimal_rating")
+                web_dec = float(val)
+                # Keep nuanced decimal precision (e.g. 4.5 for a 4★ Goodreads rating) as long as it agrees
+                # with Goodreads' star rating within 0.5★ and Goodreads didn't supply a distinct decimal rating.
+                if gr_star > 0 and gr_dec in (None, float(gr_star)) and abs(web_dec - float(gr_star)) <= 0.5:
+                    b["decimal_rating"] = web_dec
+                elif gr_dec != web_dec:
+                    reconcile_report["gr_prevailed"].append({
+                        "book_id": bid,
+                        "title": b["title"],
+                        "field": "decimal_rating",
+                        "web_value": web_dec,
+                        "goodreads_value": gr_dec,
+                        "reason": "goodreads_source_of_truth",
+                    })
+                continue
+
+            if field == "my_review":
+                gr_rev = (b.get("my_review") or "").strip()
+                web_rev = str(val).strip()
+                if not gr_rev and web_rev:
+                    # Never silently hide a review written only in Mi Libroteca when Goodreads has no review text
+                    b["my_review"] = web_rev
+                elif gr_rev and web_rev and gr_rev != web_rev:
+                    reconcile_report["gr_prevailed"].append({
+                        "book_id": bid,
+                        "title": b["title"],
+                        "field": "my_review",
+                        "web_value": web_rev[:120],
+                        "goodreads_value": gr_rev[:120],
+                        "reason": "goodreads_source_of_truth",
+                    })
+                continue
+
+            # shelf, date_read, custom_shelves -> Goodreads prevails
+            if b.get(field) != val:
+                reconcile_report["gr_prevailed"].append({
+                    "book_id": bid,
+                    "title": b["title"],
+                    "field": field,
+                    "web_value": val,
+                    "goodreads_value": b.get(field),
+                    "reason": "goodreads_source_of_truth",
+                })
+
         if b.get("decimal_rating") and b.get("average_rating"):
             b["rating_delta"] = round(float(b["decimal_rating"]) - float(b["average_rating"]), 2)
 
+    # --- 3. Merge manual highlights (additive, with ID remapping) ---
     for h in man_hls:
-        bid = h.get("book_id")
+        orig_bid = h.get("book_id")
+        bid = id_remap.get(orig_bid, orig_bid)
         if bid not in by_id:
             continue
         b = by_id[bid]
-        existing_ids = {x["id"] for x in b["highlights"]}
-        if h["id"] not in existing_ids:
-            h_copy = dict(h)
-            h_copy.setdefault("source", "manual")
-            h_copy.setdefault("color", "yellow")
-            h_copy.setdefault("color_hex", COLOR_MAP_HEX.get(h_copy["color"], "#fde096"))
-            if h_copy.get("page_number") and b.get("pages"):
-                h_copy["book_progress"] = round(min(1.0, max(0.0, h_copy["page_number"] / max(1, b["pages"]))), 4)
+        h_copy = dict(h)
+        h_copy["book_id"] = bid
+        h_copy.setdefault("source", "manual")
+        h_copy.setdefault("color", "yellow")
+        h_copy.setdefault("color_hex", COLOR_MAP_HEX.get(h_copy["color"], "#fde096"))
+        if h_copy.get("page_number") and b.get("pages"):
+            h_copy["book_progress"] = round(min(1.0, max(0.0, h_copy["page_number"] / max(1, b["pages"]))), 4)
+        replaced = False
+        for i, existing in enumerate(b["highlights"]):
+            if existing["id"] == h["id"]:
+                b["highlights"][i] = h_copy
+                replaced = True
+                break
+        if not replaced:
             b["highlights"].append(h_copy)
-            if "manual" not in b["sources"]:
-                b["sources"].append("manual")
+        if "manual" not in b["sources"]:
+            b["sources"].append("manual")
 
-    hl_meta = load_json(HIGHLIGHT_META_PATH, {"favorites": {}, "tags": {}})
+    # --- 4. Merge manual progress / diary updates (additive, with ID remapping) ---
+    for p in man_progs:
+        orig_bid = p.get("book_id")
+        bid = id_remap.get(orig_bid, orig_bid)
+        if bid not in by_id:
+            continue
+        b = by_id[bid]
+        b.setdefault("progress_updates", [])
+        if p["id"] not in {x["id"] for x in b["progress_updates"]}:
+            p_copy = dict(p)
+            p_copy["book_id"] = bid
+            b["progress_updates"].append(p_copy)
+
+    if isinstance(report_out, dict):
+        report_out.clear()
+        report_out.update(reconcile_report)
+
+    hl_meta = load_json(HIGHLIGHT_META_PATH, {"favorites": {}, "tags": {}, "last_reviewed": {}})
     fav_map = hl_meta.get("favorites") or {}
     tag_map = hl_meta.get("tags") or {}
+    rev_map = hl_meta.get("last_reviewed") or {}
 
     for b in books:
         for h in b.get("highlights") or []:
             h["is_favorite"] = 1 if (fav_map.get(h["id"]) or h.get("is_favorite")) else 0
             h["tags"] = tag_map.get(h["id"]) or h.get("tags") or []
+            h["last_reviewed_at"] = rev_map.get(h["id"]) or h.get("last_reviewed_at") or ""
         b["highlights"].sort(
             key=lambda h: (
                 h["book_progress"] if h.get("book_progress") is not None else 2.0,
@@ -91,6 +378,8 @@ def apply_manual_edits(books: List[Dict]) -> List[Dict]:
                 h.get("created_at") or "",
             )
         )
+        if b.get("progress_updates"):
+            b["progress_updates"].sort(key=lambda p: p.get("created_at") or "")
         b["highlight_count"] = len(b["highlights"])
         b["note_count"] = sum(1 for h in b["highlights"] if (h.get("note") or "").strip())
         if b.get("pages") and b["pages"] > 0:
@@ -109,11 +398,13 @@ def apply_manual_edits(books: List[Dict]) -> List[Dict]:
         else:
             b["highlight_density"] = 0.0
         b["progress_count"] = len(b.get("progress_updates") or [])
+        if b.get("decimal_rating") and b.get("average_rating"):
+            b["rating_delta"] = round(float(b["decimal_rating"]) - float(b["average_rating"]), 2)
 
     return books
 
 
-def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
+def build_sqlite(books: List[Dict], db_path: str = DB_PATH, meta: Dict = None):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     tmp_db = db_path + ".tmp"
     if os.path.exists(tmp_db):
@@ -181,7 +472,11 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
             gb_rating REAL,
             gb_ratings_count INTEGER DEFAULT 0,
             consensus_rating REAL,
-            progress_count INTEGER DEFAULT 0
+            progress_count INTEGER DEFAULT 0,
+            series_name TEXT,
+            series_position REAL,
+            series_total INTEGER,
+            series_catalog TEXT
         );
 
         CREATE TABLE highlights (
@@ -199,7 +494,13 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
             created_at TEXT,
             source_url TEXT,
             is_favorite INTEGER DEFAULT 0,
-            tags TEXT DEFAULT '[]'
+            tags TEXT DEFAULT '[]',
+            last_reviewed_at TEXT DEFAULT ''
+        );
+
+        CREATE TABLE app_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT
         );
 
         CREATE TABLE progress_updates (
@@ -231,9 +532,10 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
         );
     """)
 
-    hl_meta = load_json(HIGHLIGHT_META_PATH, {"favorites": {}, "tags": {}})
+    hl_meta = load_json(HIGHLIGHT_META_PATH, {"favorites": {}, "tags": {}, "last_reviewed": {}})
     fav_map = hl_meta.get("favorites") or {}
     tag_map = hl_meta.get("tags") or {}
+    rev_map = hl_meta.get("last_reviewed") or {}
 
     for b in books:
         cur.execute("""
@@ -243,7 +545,7 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
                 ?,?,?,?,?,?,?,?,?,?,
                 ?,?,?,?,?,?,?,?,?,?,
                 ?,?,?,?,?,?,?,?,?,?,
-                ?,?,?,?,?,?,?
+                ?,?,?,?,?,?,?,?,?,?,?
             )
         """, (
             b["id"], b.get("goodreads_id"), b["title"], b.get("original_title"),
@@ -267,19 +569,22 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
             b.get("ol_rating"), b.get("ol_ratings_count", 0),
             b.get("gb_rating"), b.get("gb_ratings_count", 0),
             b.get("consensus_rating"), b.get("progress_count", 0),
+            b.get("series_name"), b.get("series_position"), b.get("series_total"),
+            json.dumps(b.get("series_catalog") or {}, ensure_ascii=False),
         ))
 
         for h in b.get("highlights") or []:
             is_fav = 1 if (fav_map.get(h["id"]) or h.get("is_favorite")) else 0
             htags = tag_map.get(h["id"]) or h.get("tags") or []
+            last_rev = rev_map.get(h["id"]) or h.get("last_reviewed_at") or ""
             cur.execute("""
-                INSERT OR IGNORE INTO highlights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT OR IGNORE INTO highlights VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (
                 h["id"], b["id"], h["source"], h["quote"], h.get("note") or "",
                 h.get("color") or "yellow", h.get("color_hex") or "#fde096",
                 h.get("chapter") or "", h.get("page_number"), h.get("page_is_estimated", 0),
                 h.get("book_progress"), h.get("created_at") or "", h.get("source_url"),
-                is_fav, json.dumps(htags, ensure_ascii=False),
+                is_fav, json.dumps(htags, ensure_ascii=False), last_rev,
             ))
             cur.execute("""
                 INSERT INTO highlights_fts (highlight_id, book_id, book_title, author, quote, note, chapter)
@@ -298,8 +603,20 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH):
                 p.get("created_at") or "",
             ))
 
+    if meta is not None:
+        cur.execute(
+            "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
+            ("pipeline_meta", json.dumps(meta, ensure_ascii=False)),
+        )
     conn.commit()
     conn.close()
+    for suffix in ("-wal", "-shm"):
+        sidecar = db_path + suffix
+        if os.path.exists(sidecar):
+            try:
+                os.remove(sidecar)
+            except OSError:
+                pass
     os.replace(tmp_db, db_path)
 
 
@@ -506,8 +823,19 @@ def build_markdown_vault(books: List[Dict]):
 
 
 def build_all_outputs(books: List[Dict], meta: Dict):
-    books = apply_manual_edits(books)
-    build_sqlite(books, DB_PATH)
+    if meta is None:
+        meta = {}
+    match_report = meta.get("match_report") or {}
+    reconcile_report: Dict = {}
+    books = apply_manual_edits(
+        books,
+        gr_source=meta.get("goodreads_source") or "",
+        id_aliases=match_report.get("id_aliases") or {},
+        source_of_truth=meta.get("source_of_truth") or DEFAULT_SOURCE_OF_TRUTH,
+        report_out=reconcile_report,
+    )
+    meta["reconcile_report"] = reconcile_report
+    build_sqlite(books, DB_PATH, meta=meta)
     export_books = []
     for b in books:
         c = dict(b)

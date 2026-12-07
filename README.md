@@ -1,4 +1,4 @@
-# Mi Libroteca (`Biblioteca_App`)
+# Librotheca (`Biblioteca_App`)
 
 Sistema local de organización, enriquecimiento y análisis visual de tus lecturas, construido en modo **estrictamente solo lectura** sobre tus archivos originales en `Lecturas\`.
 
@@ -33,3 +33,14 @@ Sistema local de organización, enriquecimiento y análisis visual de tus lectur
   También puedes configurarlo con `--admin-password` o la variable de entorno `BIBLIOTECA_ADMIN_PASSWORD`. Quien abra el enlace verá la biblioteca en solo lectura y tú podrás pulsar **Admin** en la barra superior para desbloquear la edición.
 - **Acceso privado para invitados (`viewer_password_hash`):** si además añades `"viewer_password_hash"` en `config/secrets.json` (o `--viewer-password` / `BIBLIOTECA_VIEWER_PASSWORD`), toda la web pedirá contraseña al entrar (la de visitante da solo lectura; la de admin da acceso completo).
 - **Otros hosts (ej. Termux / LAN / servidor):** añade `--host 0.0.0.0` (siempre combinado con `--read-only` o contraseñas si no estás dentro de una VPN privada).
+
+## Descarga bajo demanda de EPUBs con Z-Library (Contexto de citas)
+
+Cuando pulses **Contexto** en una cita de un libro que no tenga EPUB/KEPUB local, puedes buscar ediciones EPUB en Z-Library y descargar una **previa confirmación explícita** (mostrando tu cuota diaria restante). Los EPUBs descargados se guardan en `cache/ebooks/` por defecto (manteniendo `Lecturas/` en modo solo lectura) y el catálogo de contexto se refresca al instante.
+
+Configura en `config/secrets.json` (ver plantilla en `config/secrets.example.json`):
+- **Opción recomendada (cookies de sesión, evita bloqueos de login/captcha):**
+  - `"zlibrary_domain"`: tu dominio activo/personal de Z-Library (ej. `"https://z-lib.gd"`).
+  - `"zlibrary_remix_userid"` y `"zlibrary_remix_userkey"`: valores de esas dos cookies tras iniciar sesión en tu navegador (DevTools → Application → Cookies).
+- **Opción alternativa (usuario y contraseña):** `"zlibrary_email"` y `"zlibrary_password"` (la sesión se cachea en `cache/zlibrary_session.json`).
+- **Carpeta de descarga opcional:** `"zlibrary_download_dir"` (vacío = `cache/ebooks/`).

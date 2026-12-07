@@ -66,10 +66,11 @@ def main():
     for b in books:
         classify_book_taxonomy(b, taxonomy)
         detect_reading_language(b)
-    print(f"    -> Hardcover (@{ratings_stats['hc_username']}): {ratings_stats['hc_matched']} libros emparejados | Open Library: {ratings_stats['ol_rated']} | Google Books: {ratings_stats['gb_rated']}")
+    print(f"    -> Goodreads: {ratings_stats.get('gr_rated', 0)} notas | Hardcover (@{ratings_stats['hc_username']}): {ratings_stats['hc_matched']} libros emparejados | Open Library: {ratings_stats['ol_rated']} | Google Books: {ratings_stats['gb_rated']}")
 
     print("8/8 Generando SQLite (FTS5 + progress_updates), JSON y Vault Markdown...")
     meta = {
+        "source_of_truth": "goodreads",
         "goodreads_source": os.path.basename(gr_path),
         "kobo_source": os.path.basename(kobo_path or ""),
         "gdpr_sources": gdpr_zips,
@@ -80,19 +81,32 @@ def main():
         "ratings_stats": ratings_stats,
     }
     final_books = build_all_outputs(books, meta)
+    rec = meta.get("reconcile_report") or {}
 
     total_hl = sum(b["highlight_count"] for b in final_books)
     total_notes = sum(b["note_count"] for b in final_books)
     total_prog = sum(b["progress_count"] for b in final_books)
     read_cnt = sum(1 for b in final_books if b["shelf"] == "read")
     print("\n=== RESUMEN FINAL ===")
-    print(f"  Total libros en biblioteca: {len(final_books)} ({read_cnt} leídos)")
+    print(f"  Total libros en biblioteca: {len(final_books)} ({read_cnt} leídos) · Fuente principal: Goodreads")
     print(f"  Kobo emparejados: {match_report['kobo_matched']} | Nuevos: {match_report['kobo_added_new']}")
     print(f"  Google Play Libros emparejados: {match_report['gpb_matched']} | Nuevos: {len(match_report['gpb_added_new'])}")
     print(f"  Goodreads GDPR progress updates: {total_prog} (sin sobreescribir el CSV {os.path.basename(gr_path)})")
-    print(f"  Hardcover: {ratings_stats['hc_matched']} | Open Library: {ratings_stats['ol_rated']} | Google Books: {ratings_stats['gb_rated']}")
+    print(f"  Goodreads: {ratings_stats.get('gr_rated', 0)} | Hardcover: {ratings_stats['hc_matched']} | Open Library: {ratings_stats['ol_rated']} | Google Books: {ratings_stats['gb_rated']}")
     print(f"  Total subrayados: {total_hl} | Apuntes personales: {total_notes}")
     print(f"  Portadas locales disponibles: {enrich_stats['covers_present']} / {len(final_books)}")
+    if rec.get("manual_books_merged"):
+        print(f"  Reconciliación: {len(rec['manual_books_merged'])} libro(s) manuales fusionados en Goodreads (sin duplicados)")
+    if rec.get("id_aliases_applied"):
+        print(f"  Reconciliación: {len(rec['id_aliases_applied'])} override(s) migrados de IDs temporales (manual/gpb/kobo) -> Goodreads")
+    if rec.get("gr_prevailed"):
+        print(f"  Reconciliación: Goodreads prevaleció en {len(rec['gr_prevailed'])} diferencia(s) frente a ediciones web:")
+        for c in rec["gr_prevailed"][:10]:
+            print(f"    - {c['title']} [{c['field']}]: web={c['web_value']!r} -> Goodreads={c['goodreads_value']!r}")
+    if match_report.get("gpb_shelf_mismatches"):
+        print(f"  Aviso Play Libros: {len(match_report['gpb_shelf_mismatches'])} libro(s) figuran como 'to-read' en Goodreads pero tienen subrayados en Play Libros:")
+        for mm in match_report["gpb_shelf_mismatches"][:10]:
+            print(f"    - {mm['title']} ({mm['gpb_highlights']} subrayados)")
 
 
 if __name__ == "__main__":

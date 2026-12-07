@@ -2,18 +2,106 @@ import hashlib
 import json
 import os
 import re
+import tempfile
+import threading
 import unicodedata
 from datetime import datetime
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LECTURAS_DIR = os.path.dirname(APP_ROOT)
 CONFIG_DIR = os.path.join(APP_ROOT, "config")
 CACHE_DIR = os.path.join(APP_ROOT, "cache")
+EBOOKS_CACHE_DIR = os.path.join(CACHE_DIR, "ebooks")
 GPB_HTML_DIR = os.path.join(CACHE_DIR, "gpb_html")
 ASSETS_COVERS_DIR = os.path.join(APP_ROOT, "assets", "covers")
 DATA_DIR = os.path.join(APP_ROOT, "data")
 VAULT_DIR = os.path.join(APP_ROOT, "vault")
 VAULT_BOOKS_DIR = os.path.join(VAULT_DIR, "Libros")
+
+
+def _normalize_cross_platform_path(raw: str) -> str:
+    """Translate Windows drive paths <-> WSL /mnt/<drive> paths when needed."""
+    p = (raw or "").strip()
+    if not p:
+        return ""
+    if os.name != "nt":
+        m = re.match(r"^([A-Za-z]):[\\/](.*)$", p)
+        if m:
+            drive = m.group(1).lower()
+            rest = m.group(2).replace("\\", "/")
+            wsl_path = f"/mnt/{drive}/{rest}"
+            if os.path.exists(wsl_path) or os.path.isdir(f"/mnt/{drive}"):
+                return wsl_path
+    else:
+        m = re.match(r"^/mnt/([A-Za-z])/(.*)$", p)
+        if m:
+            drive = m.group(1).upper()
+            rest = m.group(2).replace("/", "\\")
+            return f"{drive}:\\{rest}"
+    return os.path.expanduser(p)
+
+
+def get_secrets_path() -> str:
+    env_p = os.environ.get("BIBLIOTECA_SECRETS_PATH", "").strip()
+    if env_p:
+        return _normalize_cross_platform_path(env_p)
+    return os.path.join(CONFIG_DIR, "secrets.json")
+
+
+def load_secrets() -> dict:
+    p = get_secrets_path()
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def resolve_zlibrary_download_dir() -> str:
+    """Resolve where EPUBs downloaded via Z-Library are saved.
+
+    Precedence:
+      1. BIBLIOTECA_ZLIB_DOWNLOAD_DIR environment variable
+      2. 'zlibrary_download_dir' key in config/secrets.json
+      3. APP_ROOT/cache/ebooks (keeps Lecturas/ strictly read-only by default)
+    """
+    env_dir = os.environ.get("BIBLIOTECA_ZLIB_DOWNLOAD_DIR", "").strip()
+    if env_dir:
+        return _normalize_cross_platform_path(env_dir)
+    sec = load_secrets()
+    cfg_dir = (sec.get("zlibrary_download_dir") or "").strip()
+    if cfg_dir:
+        return _normalize_cross_platform_path(cfg_dir)
+    return EBOOKS_CACHE_DIR
+
+
+def resolve_lecturas_dir() -> str:
+    """Resolve the read-only Lecturas/ source directory.
+
+    Precedence:
+      1. BIBLIOTECA_LECTURAS_DIR environment variable
+      2. 'lecturas_dir' key in config/secrets.json
+      3. Parent directory of APP_ROOT (legacy layout inside Lecturas/)
+    """
+    env_dir = os.environ.get("BIBLIOTECA_LECTURAS_DIR", "").strip()
+    if env_dir:
+        return _normalize_cross_platform_path(env_dir)
+    sec_path = os.path.join(CONFIG_DIR, "secrets.json")
+    if os.path.isfile(sec_path):
+        try:
+            with open(sec_path, "r", encoding="utf-8") as f:
+                sec = json.load(f)
+            cfg_dir = (sec.get("lecturas_dir") or "").strip()
+            if cfg_dir:
+                return _normalize_cross_platform_path(cfg_dir)
+        except Exception:
+            pass
+    return os.path.dirname(APP_ROOT)
+
+
+LECTURAS_DIR = resolve_lecturas_dir()
 
 def get_gpb_drive_folder_id() -> str:
     env_id = os.environ.get("GPB_DRIVE_FOLDER_ID", "").strip()
@@ -186,6 +274,20 @@ def parse_human_date(text: str) -> str:
     return ""
 
 
+_JSON_LOCKS_GUARD = threading.Lock()
+_JSON_LOCKS = {}
+
+
+def get_json_lock(path: str) -> threading.Lock:
+    key = os.path.abspath(path)
+    with _JSON_LOCKS_GUARD:
+        lk = _JSON_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _JSON_LOCKS[key] = lk
+        return lk
+
+
 def load_json(path: str, default=None):
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
@@ -194,6 +296,66 @@ def load_json(path: str, default=None):
 
 
 def save_json(path: str, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    lk = get_json_lock(path)
+    with lk:
+        fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+
+DEFAULT_NON_FICTION_GENRES = {
+    "Filosofía",
+    "Psicología y Ciencia Cognitiva",
+    "Ciencia y Divulgación",
+    "Política, Economía y Sociedad",
+    "Historia y Memorias",
+}
+
+
+def load_taxonomy() -> dict:
+    return load_json(os.path.join(CONFIG_DIR, "taxonomy.json"), {})
+
+
+def get_macro_genres() -> list:
+    tax = load_taxonomy()
+    mg = tax.get("macro_genres") or {}
+    if isinstance(mg, dict) and mg:
+        return list(mg.keys())
+    return [
+        "Ciencia Ficción",
+        "Fantasía",
+        "Terror y Horror Cósmico",
+        "Thriller, Misterio y Policiaca",
+        "Ficción Literaria y Contemporánea",
+        "Clásicos y Literatura Universal",
+        "Relatos y Cuentos",
+        "Filosofía",
+        "Psicología y Ciencia Cognitiva",
+        "Ciencia y Divulgación",
+        "Política, Economía y Sociedad",
+        "Historia y Memorias",
+    ]
+
+
+def get_nonfiction_genres() -> set:
+    tax = load_taxonomy()
+    nf = tax.get("non_fiction_genres")
+    if isinstance(nf, list) and nf:
+        return set(nf)
+    return set(DEFAULT_NON_FICTION_GENRES)
