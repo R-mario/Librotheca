@@ -1,13 +1,10 @@
 import json
+from http_fixture import TestServer, session, setup_owner
 import os
-import shutil
-import socket
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -301,64 +298,20 @@ class TestBuildOutputsSqlite(unittest.TestCase):
 
 class TestNewApiEndpoints(unittest.TestCase):
     def setUp(self):
-        self.manual_edits_path = os.path.join(PROJECT_ROOT, "data", "manual_edits.json")
-        self.hl_meta_path = os.path.join(PROJECT_ROOT, "data", "highlight_meta.json")
-        self.orig_manual_edits = None
-        if os.path.exists(self.manual_edits_path):
-            with open(self.manual_edits_path, "rb") as f:
-                self.orig_manual_edits = f.read()
-        self.orig_hl_meta = None
-        if os.path.exists(self.hl_meta_path):
-            with open(self.hl_meta_path, "rb") as f:
-                self.orig_hl_meta = f.read()
-
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
-
-        tf = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
-        json.dump({}, tf)
-        tf.close()
-        self.sec_path = tf.name
-
-        env = os.environ.copy()
-        env["BIBLIOTECA_SECRETS_PATH"] = self.sec_path
-        self.proc = subprocess.Popen(
-            [sys.executable, os.path.join(PROJECT_ROOT, "app", "server.py"), "--port", str(self.port), "--no-browser"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-        )
-        self.base = f"http://127.0.0.1:{self.port}"
-        for _ in range(30):
-            try:
-                with urllib.request.urlopen(self.base + "/api/auth/status", timeout=2) as r:
-                    if r.status == 200:
-                        return
-            except Exception:
-                time.sleep(0.2)
-        raise RuntimeError("Test server failed to start")
-
-    def tearDown(self):
-        self.proc.terminate()
-        try:
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
-        if os.path.exists(self.sec_path):
-            os.unlink(self.sec_path)
-        if self.orig_manual_edits is not None:
-            with open(self.manual_edits_path, "wb") as f:
-                f.write(self.orig_manual_edits)
-        if self.orig_hl_meta is not None:
-            with open(self.hl_meta_path, "wb") as f:
-                f.write(self.orig_hl_meta)
+        server = TestServer()
+        self.addCleanup(server.close)
+        self.base = server.base
+        self.opener = session()
+        setup_owner(self.opener, self.base)
+        self._req("POST", "/api/account/import-goodreads", {
+            "csv_text": "Book Id,Title,Author,Exclusive Shelf\n234225,Dune,Frank Herbert,to-read\n",
+        })
 
     def _req(self, method, path, body=None):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with self.opener.open(req, timeout=15) as r:
             return r.status, r.headers, r.read().decode("utf-8", errors="replace")
 
     def test_pwa_and_offline_vendor_assets(self):
@@ -458,12 +411,9 @@ class TestNewApiEndpoints(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertTrue(bool(json.loads(raw)["last_reviewed_at"]))
         finally:
-            # 7. Delete temporary manual book (and clean up Vault file if created)
+            # 7. Delete temporary manual book
             st, _, raw = self._req("DELETE", f"/api/books/{urllib.parse.quote(bid)}")
             self.assertEqual(st, 200)
-            vault_md = os.path.join(PROJECT_ROOT, "vault", "Libros", "Libro Temporal UnitTest - Autor Test.md")
-            if os.path.exists(vault_md):
-                os.unlink(vault_md)
 
     def test_recommendations_endpoint(self):
         st, _, raw = self._req("GET", "/api/recommendations?mode=balanced&limit=10")
@@ -1198,6 +1148,157 @@ class TestGoodreadsReconciliation(unittest.TestCase):
             self.assertEqual(gr_book["primary_genre"], "Filosofía")
             self.assertEqual(gr_book["private_notes"], "Apunte heredado de GPB")
             self.assertEqual(len(rec["id_aliases_applied"]), 1)
+
+
+class TestBugFixesAndOptimizations(unittest.TestCase):
+    def test_series_ignores_huge_numbers_and_calendar_allows_pre_2020(self):
+        from analytics_engine import compute_activity_calendar, compute_series, compute_wrapped
+        books = [
+            {"id": "b1", "title": "Obra A (Edición 2021)", "author": "Autor", "shelf": "read", "date_read": "2018-04-12"},
+            {"id": "b2", "title": "Obra B (Edición 99999999)", "author": "Autor", "shelf": "read", "date_read": "20180415"},
+        ]
+        # Must not hang/OOM or invent a 99,999,999-volume series
+        self.assertEqual(compute_series(books), [])
+        cal = compute_activity_calendar(books, [], [])
+        self.assertIn("2018", cal["years"])
+        self.assertEqual(cal["by_year"]["2018"]["total_finished"], 2)
+        wr = compute_wrapped(books, [])
+        self.assertIn("2018", wr["years"])
+        self.assertEqual(wr["by_year"]["2018"]["months"][3], 2)
+
+    def test_discovery_continuation_handles_novellas(self):
+        import discovery
+        corpus = {
+            "items": [
+                {"id": "b1", "in_library": True, "is_external": False, "shelf": "read", "my_rating": 5, "is_favorite": True,
+                 "title": "Libro 1", "author": "Autor", "primary_genre": "Fantasía", "series_name": "Saga X", "series_position": 1},
+                {"id": "b15", "in_library": True, "is_external": False, "shelf": "read", "my_rating": 4, "is_favorite": False,
+                 "title": "Novella 1.5", "author": "Autor", "primary_genre": "Fantasía", "series_name": "Saga X", "series_position": 1.5},
+            ],
+            "library_items": None,
+        }
+        signals = discovery.profile_for(corpus)
+        cand_next = {"title": "Libro 2", "author": "Autor", "series_name": "Saga X", "series_position": 2}
+        prev, gap = discovery._continuation(cand_next, signals)
+        self.assertIsNotNone(prev)
+        self.assertFalse(gap)
+
+    def test_update_json_concurrent_no_lost_updates(self):
+        from utils import load_json, update_json
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "atomic.json")
+            errors = []
+
+            def worker(idx):
+                try:
+                    update_json(p, lambda: {"items": []}, lambda d: d["items"].append(idx))
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(25)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+            data = load_json(p, {})
+            self.assertEqual(sorted(data["items"]), list(range(25)))
+
+    def test_http_gzip_static_404_patch_sync_and_anki_escape(self):
+        import gzip as gzip_mod
+        import re as re_mod
+        from http_fixture import TestServer, session, setup_owner
+
+        with TestServer() as srv:
+            op = session()
+            setup_owner(op, srv.base)
+
+            # 1. Missing static file returns 404 (not 403), traversal still returns 403
+            for url, expected in [
+                (srv.base + "/static/does-not-exist-xyz.js", 404),
+                (srv.base + "/static/..%2fserver.py", 403),
+            ]:
+                try:
+                    op.open(url, timeout=10)
+                    self.fail(f"Expected HTTP {expected} for {url}")
+                except urllib.error.HTTPError as err:
+                    self.assertEqual(err.code, expected)
+
+            # 2. Malformed JSON returns 400 cleanly instead of 500
+            bad_req = urllib.request.Request(
+                srv.base + "/api/goals",
+                data=b"{not-json",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                op.open(bad_req, timeout=10)
+                self.fail("Expected 400 on malformed JSON")
+            except urllib.error.HTTPError as err:
+                self.assertEqual(err.code, 400)
+
+            # 3. Create manual book + highlight with HTML tags -> verify PATCH syncs my_rating/genres & Anki escapes HTML
+            create_req = urllib.request.Request(
+                srv.base + "/api/books",
+                data=json.dumps({
+                    "title": "Libro <Test>",
+                    "author": "Autor & Co",
+                    "shelf": "read",
+                    "decimal_rating": 4.5,
+                    "primary_genre": "Ciencia Ficción",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with op.open(create_req, timeout=10) as r:
+                created = json.loads(r.read().decode("utf-8"))
+            bid = created["id"]
+            self.assertEqual(created["my_rating"], 4)
+
+            # Clear decimal_rating & change primary_genre -> my_rating becomes 0 and genres updates
+            patch_req = urllib.request.Request(
+                srv.base + f"/api/books/{urllib.parse.quote(bid)}",
+                data=json.dumps({"decimal_rating": None, "primary_genre": "Filosofía"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            with op.open(patch_req, timeout=10) as r:
+                patched = json.loads(r.read().decode("utf-8"))
+            self.assertIsNone(patched["decimal_rating"])
+            self.assertEqual(patched["my_rating"], 0)
+            self.assertEqual(patched["genres"][0], "Filosofía")
+
+            # Add highlight containing HTML and check Anki TSV escapes it
+            hl_req = urllib.request.Request(
+                srv.base + f"/api/books/{urllib.parse.quote(bid)}/highlights",
+                data=json.dumps({"quote": "<script>alert(1)</script>", "note": "<b>nota</b>"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with op.open(hl_req, timeout=10) as r:
+                self.assertEqual(r.status, 201)
+            with op.open(srv.base + "/api/highlights?format=anki", timeout=10) as r:
+                tsv = r.read().decode("utf-8")
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", tsv)
+            self.assertNotIn("<script>", tsv)
+
+            # 4. Gzip compression works when Accept-Encoding: gzip is requested
+            gz_req = urllib.request.Request(
+                srv.base + "/api/library",
+                headers={"Accept-Encoding": "gzip"},
+            )
+            with op.open(gz_req, timeout=10) as r:
+                self.assertEqual(r.headers.get("Content-Encoding"), "gzip")
+                payload = json.loads(gzip_mod.decompress(r.read()).decode("utf-8"))
+                self.assertEqual(len(payload["books"]), 1)
+
+            # 5. Versioned static URL serves immutable Cache-Control
+            with op.open(srv.base + "/", timeout=10) as r:
+                html_txt = r.read().decode("utf-8")
+            m_css = re_mod.search(r'href="(/static/styles\.css\?v=[^"]+)"', html_txt)
+            self.assertIsNotNone(m_css)
+            with op.open(srv.base + m_css.group(1), timeout=10) as r:
+                self.assertIn("immutable", r.headers.get("Cache-Control", ""))
 
 
 if __name__ == "__main__":

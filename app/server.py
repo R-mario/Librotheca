@@ -1,8 +1,8 @@
 import argparse
 import concurrent.futures
-import csv
 import getpass
-import io
+import gzip
+import html as html_lib
 import json
 import mimetypes
 import os
@@ -24,7 +24,7 @@ PROJECT_ROOT = os.path.dirname(APP_DIR)
 STATIC_DIR = os.path.join(APP_DIR, "static")
 ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
 PIPELINE_DIR = os.path.join(PROJECT_ROOT, "pipeline")
-DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+DATA_DIR = os.environ.get("BIBLIOTECA_DATA_DIR") or os.path.join(PROJECT_ROOT, "data")
 CONFIG_DIR = os.path.join(PROJECT_ROOT, "config")
 DB_PATH = os.path.join(DATA_DIR, "library.db")
 JSON_PATH = os.path.join(DATA_DIR, "library.json")
@@ -33,6 +33,7 @@ HIGHLIGHT_META_PATH = os.path.join(DATA_DIR, "highlight_meta.json")
 USERS_DB_PATH = os.environ.get("BIBLIOTECA_USERS_DB") or os.path.join(DATA_DIR, "users.db")
 USERS_DATA_DIR = os.environ.get("BIBLIOTECA_USERS_DATA_DIR") or os.path.join(DATA_DIR, "users")
 SECRETS_PATH = os.environ.get("BIBLIOTECA_SECRETS_PATH") or os.path.join(CONFIG_DIR, "secrets.json")
+BOOKDIVE_INDEX_DB_PATH = os.environ.get("BIBLIOTECA_BOOKDIVE_DB") or os.path.join(DATA_DIR, "bookdive_index.db")
 
 MAX_JSON_BODY_BYTES = 8 * 1024 * 1024
 
@@ -59,6 +60,16 @@ from auth import (  # noqa: E402
     verify_password,
 )
 from build_outputs import write_book_markdown  # noqa: E402
+from bookdive import (  # noqa: E402
+    DIMENSIONS as BOOKDIVE_DIMENSIONS,
+    build_bookdive_corpus,
+    compute_correlation_matrix,
+    compute_neighborhood_graph,
+    filter_corpus as filter_bookdive_corpus,
+    search_books_autocomplete,
+    search_by_seeds,
+    search_by_sliders,
+)
 from cover_fetcher import fetch_cover_for_book, file_md5, is_cover_missing_or_placeholder  # noqa: E402
 from enrich_ratings import HC_STATUS_MAP, fetch_hardcover_my_library, get_hardcover_token, hc_graphql  # noqa: E402
 from goodreads_fetch import (  # noqa: E402
@@ -66,25 +77,23 @@ from goodreads_fetch import (  # noqa: E402
     get_goodreads_reviews_cached,
     goodreads_reviews_url,
 )
-from ingest_goodreads import (  # noqa: E402
-    clean_review_html,
-    extract_decimal_rating,
-    infer_initial_language,
-    normalize_shelf_name,
-)
-from quote_context import get_quote_context, invalidate_catalog_cache  # noqa: E402
+from catalog import enrich as enrich_from_catalog  # noqa: E402
+from ingest_goodreads import find_latest_goodreads_csv  # noqa: E402
+from library_import import import_goodreads, insert_book, valid_date  # noqa: E402
+from annotation_import import MAX_UPLOAD, import_annotations  # noqa: E402
+from quote_context import get_quote_context, has_ebook_sources, invalidate_catalog_cache  # noqa: E402
+from discovery import recommend_external  # noqa: E402
 from recommender import compute_recommendations  # noqa: E402
 from users import UserStore, get_library_stats, init_empty_library_db  # noqa: E402
 from utils import (  # noqa: E402
     COLOR_MAP_HEX,
-    clean_isbn,
     get_macro_genres,
     get_nonfiction_genres,
     load_json,
-    parse_human_date,
     resolve_zlibrary_download_dir,
     save_json,
     stable_id,
+    update_json,
 )
 from zlibrary_client import (  # noqa: E402
     ZLibraryError,
@@ -136,13 +145,32 @@ def _get_covers_state(scope_key: str) -> dict:
 _cover_check_cache = {}
 _cache_lock = threading.Lock()
 _cache_version = 0
+_cache_generations = defaultdict(int)
 _analytics_cache = {}
 _meta_cache = {}
+_bookdive_cache = {}
+_index_html_cache = {"sig": None, "etag": "", "data": b""}
 _db_schema_lock = threading.Lock()
 _db_schema_ready_mtime = {}
 _trust_proxy = False
 _zlibrary_dl_lock = threading.Lock()
 _zlibrary_downloading_books = set()
+
+
+def _snapshot_pipeline_state() -> dict:
+    return {
+        **_pipeline_state,
+        "logs": list(_pipeline_state.get("logs") or []),
+    }
+
+
+def _snapshot_covers_state(scope_key: str) -> dict:
+    st = _get_covers_state(scope_key)
+    return {
+        **st,
+        "recent": list(st.get("recent") or []),
+        "updated_ids": list(st.get("updated_ids") or []),
+    }
 
 
 def _build_highlight_context_payload(conn, hl_id: str, radius: int, can_write: bool, *, allow_local_ebooks: bool = True, allow_zlibrary: bool = True):
@@ -211,7 +239,7 @@ def _build_highlight_context_payload(conn, hl_id: str, radius: int, can_write: b
     if can_write and allow_zlibrary:
         zlib_ready = is_zlibrary_configured()
         ctx["zlibrary_configured"] = zlib_ready
-        ctx["can_download_zlibrary"] = bool(missing_epub)
+        ctx["can_download_zlibrary"] = bool(missing_epub and zlib_ready)
         ctx["can_retry_zlibrary"] = bool(mismatch_edition and zlib_ready)
     else:
         ctx["zlibrary_configured"] = False
@@ -223,13 +251,19 @@ def _build_highlight_context_payload(conn, hl_id: str, radius: int, can_write: b
 def _invalidate_caches(db_path: str = None):
     global _cache_version
     with _cache_lock:
-        _cache_version += 1
         if db_path:
+            _cache_generations[db_path] += 1
             _analytics_cache.pop(db_path, None)
             _meta_cache.pop(db_path, None)
+            _bookdive_cache.pop(db_path, None)
+            _cover_check_cache.clear()
         else:
+            _cache_version += 1
+            _cache_generations.clear()
             _analytics_cache.clear()
             _meta_cache.clear()
+            _bookdive_cache.clear()
+            _cover_check_cache.clear()
 
 
 def _db_mtime_ns(db_path: str = None) -> int:
@@ -283,6 +317,15 @@ def _ensure_db_schema(conn, db_path: str = None, hl_meta_path: str = None):
                     )
                 """)
                 changed = True
+            for idx_sql in (
+                "CREATE INDEX IF NOT EXISTS idx_hl_fav_created ON highlights(is_favorite DESC, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_hl_reviewed ON highlights(last_reviewed_at)",
+                "CREATE INDEX IF NOT EXISTS idx_prog_created ON progress_updates(created_at DESC)",
+            ):
+                try:
+                    conn.execute(idx_sql)
+                except Exception:
+                    pass
             if changed:
                 conn.commit()
         except Exception:
@@ -293,8 +336,9 @@ def _ensure_db_schema(conn, db_path: str = None, hl_meta_path: str = None):
 def _get_meta_cached(conn, ctx: dict = None) -> dict:
     target_db = (ctx or {}).get("db_path") or DB_PATH
     is_primary = (ctx or {}).get("is_primary", True)
-    db_sig = (_db_mtime_ns(target_db), _cache_version)
     with _cache_lock:
+        gen = _cache_generations[target_db]
+        db_sig = (_db_mtime_ns(target_db), _cache_version, gen)
         ent = _meta_cache.get(target_db)
         if ent and ent["key"] == db_sig and ent["data"] is not None:
             return ent["data"]
@@ -325,21 +369,47 @@ def _get_meta_cached(conn, ctx: dict = None) -> dict:
 
     meta = meta if isinstance(meta, dict) else {}
     with _cache_lock:
-        _meta_cache[target_db] = {"key": (_db_mtime_ns(target_db), _cache_version), "data": meta}
+        if _cache_generations[target_db] == gen and _cache_version == db_sig[1]:
+            _meta_cache[target_db] = {"key": (_db_mtime_ns(target_db), _cache_version, gen), "data": meta}
     return meta
 
 
 def _get_analytics_cached(conn, ctx: dict = None) -> dict:
     target_db = (ctx or {}).get("db_path") or DB_PATH
-    sig = (_db_mtime_ns(target_db), _cache_version)
     with _cache_lock:
+        gen = _cache_generations[target_db]
+        sig = (_db_mtime_ns(target_db), _cache_version, gen)
         ent = _analytics_cache.get(target_db)
         if ent and ent["key"] == sig and ent["data"] is not None:
             return ent["data"]
     data = _compute_analytics(conn)
     with _cache_lock:
-        _analytics_cache[target_db] = {"key": (_db_mtime_ns(target_db), _cache_version), "data": data}
+        if _cache_generations[target_db] == gen and _cache_version == sig[1]:
+            _analytics_cache[target_db] = {"key": (_db_mtime_ns(target_db), _cache_version, gen), "data": data}
+            if len(_analytics_cache) > 24:
+                _analytics_cache.pop(next(iter(_analytics_cache)))
     return data
+
+
+def _get_bookdive_corpus_cached(conn, ctx: dict = None) -> dict:
+    target_db = (ctx or {}).get("db_path") or DB_PATH
+    idx_path = os.environ.get("BIBLIOTECA_BOOKDIVE_DB") or BOOKDIVE_INDEX_DB_PATH
+    with _cache_lock:
+        gen = _cache_generations[target_db]
+        sig = (_db_mtime_ns(target_db), _db_mtime_ns(idx_path), _cache_version, gen)
+        ent = _bookdive_cache.get(target_db)
+        if ent and ent["key"] == sig and ent["data"] is not None:
+            return ent["data"]
+    books = [_row_to_book(r) for r in conn.execute("SELECT * FROM books").fetchall()]
+    corpus = build_bookdive_corpus(
+        books, index_db_path=idx_path, include_seed=not os.environ.get("BIBLIOTECA_BOOKDIVE_DB"),
+    )
+    with _cache_lock:
+        if _cache_generations[target_db] == gen and _cache_version == sig[2]:
+            _bookdive_cache[target_db] = {"key": (_db_mtime_ns(target_db), _db_mtime_ns(idx_path), _cache_version, gen), "data": corpus}
+            if len(_bookdive_cache) > 10:
+                _bookdive_cache.pop(next(iter(_bookdive_cache)))
+    return corpus
 
 
 def _load_reading_goals(ctx: dict = None) -> dict:
@@ -349,15 +419,26 @@ def _load_reading_goals(ctx: dict = None) -> dict:
     return goals if isinstance(goals, dict) else {}
 
 
-def _is_bad_cover(cover_path):
+def _library_root(ctx):
+    if ctx.get("is_primary"):
+        return DATA_DIR if os.environ.get("BIBLIOTECA_DATA_DIR") else PROJECT_ROOT
+    return os.path.dirname(ctx["db_path"])
+
+
+def _is_bad_cover(cover_path, ctx):
     if not cover_path:
         return True
-    key = str(cover_path).replace("\\", "/")
-    cached = _cover_check_cache.get(key)
+    root = _library_root(ctx)
+    key = os.path.join(root, str(cover_path).replace("\\", "/"))
+    with _cache_lock:
+        cached = _cover_check_cache.get(key)
     if cached is not None:
         return cached
-    bad = is_cover_missing_or_placeholder(key, app_root=PROJECT_ROOT)
-    _cover_check_cache[key] = bad
+    bad = is_cover_missing_or_placeholder(cover_path, app_root=root)
+    with _cache_lock:
+        if len(_cover_check_cache) > 4096:
+            _cover_check_cache.clear()
+        _cover_check_cache[key] = bad
     return bad
 
 
@@ -365,16 +446,16 @@ def _persist_book_synopsis(conn, book_id: str, synopsis: str, source: str = "", 
     conn.execute("UPDATE books SET synopsis = ? WHERE id = ?", (synopsis, book_id))
     conn.commit()
     try:
-        cache_path = os.path.join(PROJECT_ROOT, "cache", "api_cache.json")
-        cache = load_json(cache_path, {"books": {}, "authors": {}})
-        cache.setdefault("books", {})
+        cache_path = os.path.join(_library_root(ctx or {"is_primary": True}), "cache", "api_cache.json")
         key = ((book or {}).get("isbn13") or book_id)
-        ent = cache["books"].setdefault(key, {})
-        ent["synopsis"] = synopsis
-        if source:
-            ent["synopsis_source"] = source
-        ent["synopsis_checked"] = True
-        save_json(cache_path, cache)
+        def _mut_cache(cache):
+            cache.setdefault("books", {})
+            ent = cache["books"].setdefault(key, {})
+            ent["synopsis"] = synopsis
+            if source:
+                ent["synopsis_source"] = source
+            ent["synopsis_checked"] = True
+        update_json(cache_path, lambda: {"books": {}, "authors": {}}, _mut_cache)
     except Exception:
         pass
     _invalidate_caches((ctx or {}).get("db_path"))
@@ -388,11 +469,14 @@ def _persist_book_cover(conn, book_id: str, rel_cover_path: str, ctx: dict = Non
     conn.execute("UPDATE books SET cover_path = ? WHERE id = ?", (rel_cover_path, book_id))
     conn.commit()
     edits_path = (ctx or {}).get("manual_edits_path") or MANUAL_EDITS_PATH
-    edits = load_json(edits_path, {"book_overrides": {}, "manual_highlights": []})
-    edits.setdefault("book_overrides", {}).setdefault(book_id, {})["cover_path"] = rel_cover_path
-    save_json(edits_path, edits)
-    _cover_check_cache[rel_cover_path.replace("\\", "/")] = False
+    update_json(
+        edits_path,
+        lambda: {"book_overrides": {}, "manual_highlights": []},
+        lambda edits: edits.setdefault("book_overrides", {}).setdefault(book_id, {}).__setitem__("cover_path", rel_cover_path),
+    )
     _invalidate_caches((ctx or {}).get("db_path"))
+    with _cache_lock:
+        _cover_check_cache[os.path.join(_library_root(ctx or {"is_primary": True}), rel_cover_path)] = False
     try:
         _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
     except Exception:
@@ -438,7 +522,7 @@ def _row_to_book(row) -> dict:
 
 def _compute_analytics(conn) -> dict:
     cur = conn.cursor()
-    books = [_row_to_book(r) for r in cur.execute("SELECT * FROM books").fetchall()]
+    books = [enrich_from_catalog(_row_to_book(r)) for r in cur.execute("SELECT * FROM books").fetchall()]
     hls = [_row_to_hl(r) for r in cur.execute("""
         SELECT h.id, h.book_id, h.source, h.color, h.note, h.created_at, h.book_progress,
                h.is_favorite, h.tags, b.primary_genre, b.title, b.author
@@ -490,17 +574,19 @@ def _compute_analytics(conn) -> dict:
 
     # 3. Reading speed (pages/hour) from Kobo books
     speeds = [b["pages_per_hour"] for b in books if b.get("pages_per_hour")]
-    avg_pph = round(sum(speeds) / len(speeds), 1) if speeds else 30.0
+    avg_pph = round(sum(speeds) / len(speeds), 1) if speeds else None
     speed_by_lang = defaultdict(list)
     speed_by_genre = defaultdict(list)
     for b in books:
         if b.get("pages_per_hour"):
-            speed_by_lang[b.get("language") or "es"].append(b["pages_per_hour"])
+            if b.get("language"):
+                speed_by_lang[b["language"]].append(b["pages_per_hour"])
             speed_by_genre[b.get("primary_genre") or "Otros"].append(b["pages_per_hour"])
 
     # 4. Anti-library (TBR) analytics
-    tbr_pages = sum(b.get("pages") or 300 for b in tbr_books)
-    tbr_hours_est = round(tbr_pages / max(10.0, avg_pph), 1)
+    tbr_pages = sum(b.get("pages") or 0 for b in tbr_books)
+    tbr_hours_est = (round(tbr_pages / avg_pph, 1)
+                     if avg_pph and tbr_pages and all(b.get("pages") for b in tbr_books) else None)
     tbr_genres = Counter(b.get("primary_genre") or "Sin clasificar" for b in tbr_books)
     read_genres = Counter(b.get("primary_genre") or "Sin clasificar" for b in read_books)
     oldest_tbr = sorted(
@@ -571,7 +657,9 @@ def _compute_analytics(conn) -> dict:
     lang_by_year = defaultdict(lambda: Counter())
     lang_by_genre = defaultdict(lambda: Counter())
     for b in read_books:
-        lg = (b.get("language") or "es").lower()
+        if not b.get("language"):
+            continue
+        lg = b["language"].lower()
         st = lang_agg[lg]
         st["count"] += 1
         if b.get("pages"):
@@ -632,6 +720,8 @@ def _compute_analytics(conn) -> dict:
         "colors": {
             "counts": dict(color_counts),
             "notes": dict(color_notes),
+            "years": sorted({h["created_at"][:4] for h in hls if re.match(r"^\d{4}-", h.get("created_at") or "")}, reverse=True),
+            "genres": sorted({h["primary_genre"] for h in hls if h.get("primary_genre")}),
             "by_source": {k: dict(v) for k, v in color_by_source.items()},
             "by_genre": {k: dict(v) for k, v in color_by_genre.items()},
         },
@@ -679,7 +769,7 @@ def _compute_analytics(conn) -> dict:
 
 
 def _sync_book_markdown_from_db(conn, book_id: str, ctx: dict = None):
-    if ctx is not None and not ctx.get("sync_vault", True):
+    if os.environ.get("BIBLIOTECA_DATA_DIR") or (ctx is not None and not ctx.get("sync_vault", True)):
         return
     cur = conn.cursor()
     row = cur.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
@@ -701,134 +791,16 @@ def _sync_book_markdown_from_db(conn, book_id: str, ctx: dict = None):
     write_book_markdown(b)
 
 
-def _import_goodreads_csv_into_ctx(ctx: dict, csv_text: str) -> dict:
-    if not isinstance(csv_text, str) or not csv_text.strip():
-        raise ValueError("El archivo CSV está vacío")
-    text = csv_text.lstrip("\ufeff")
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames or "Title" not in reader.fieldnames or "Author" not in reader.fieldnames:
-        raise ValueError("El CSV no parece un archivo de exportación de Goodreads (faltan columnas Title / Author)")
-
+def _import_goodreads_csv_into_ctx(ctx: dict, csv_text: str, **options) -> dict:
     conn = _conn(ctx)
-    imported = 0
-    updated = 0
-    skipped = 0
     try:
-        for row in reader:
-            gr_id = (row.get("Book Id") or "").strip()
-            title = (row.get("Title") or "").strip()
-            author = re.sub(r"\s+", " ", (row.get("Author") or "").strip())
-            if not title or not author:
-                skipped += 1
-                continue
-            book_id = f"goodreads:{gr_id}" if gr_id else stable_id("gr_csv", title.lower(), author.lower())
-
-            raw_rating_str = (row.get("My Rating") or "0").strip().replace(",", ".")
-            try:
-                raw_rating_float = float(raw_rating_str) if raw_rating_str else 0.0
-            except ValueError:
-                raw_rating_float = 0.0
-            my_rating = int(round(raw_rating_float))
-            avg_rating_str = (row.get("Average Rating") or "").strip().replace(",", ".")
-            avg_rating = None
-            if avg_rating_str:
-                try:
-                    pa = float(avg_rating_str)
-                    if 0.0 < pa <= 5.0:
-                        avg_rating = round(pa, 2)
-                except ValueError:
-                    pass
-            pages_str = (row.get("Number of Pages") or "").strip()
-            pages = int(float(pages_str)) if re.match(r"^\d+(\.\d+)?$", pages_str) else None
-            year_pub_str = (row.get("Year Published") or "").strip()
-            year_pub = int(year_pub_str) if year_pub_str.lstrip("-").isdigit() else None
-            orig_pub_str = (row.get("Original Publication Year") or "").strip()
-            orig_pub = int(orig_pub_str) if orig_pub_str.lstrip("-").isdigit() else None
-
-            shelf = (row.get("Exclusive Shelf") or "read").strip() or "read"
-            if shelf not in ("read", "currently-reading", "to-read", "forgotten"):
-                shelf = "to-read"
-            raw_shelves = [normalize_shelf_name(s) for s in (row.get("Bookshelves") or "").split(",") if s.strip()]
-            custom_shelves = sorted(set(s for s in raw_shelves if s not in ("read", "to-read", "currently-reading", "forgotten")))
-
-            review = clean_review_html(row.get("My Review") or "")
-            private_notes = clean_review_html(row.get("Private Notes") or "")
-            if raw_rating_float > 0 and raw_rating_float != int(raw_rating_float):
-                dec_rating = raw_rating_float
-            else:
-                dec_rating = extract_decimal_rating(review, my_rating)
-            rating_delta = round(dec_rating - avg_rating, 2) if (dec_rating and avg_rating) else None
-
-            binding = (row.get("Binding") or "").strip()
-            publisher = (row.get("Publisher") or "").strip()
-            b_low = binding.lower()
-            platform = "Digital" if ("kindle" in b_low or "ebook" in b_low) else "Físico"
-            date_read = parse_human_date(row.get("Date Read") or "")
-            date_added = parse_human_date(row.get("Date Added") or "") or datetime.now().strftime("%Y-%m-%d")
-            try:
-                read_count = int(row.get("Read Count") or 0)
-            except ValueError:
-                read_count = 1 if shelf == "read" else 0
-            isbn = clean_isbn(row.get("ISBN") or "")
-            isbn13 = clean_isbn(row.get("ISBN13") or "")
-            lang = infer_initial_language(title, publisher)
-
-            existing = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
-            if existing:
-                ex = _row_to_book(existing)
-                merged_review = review or (ex.get("my_review") or "")
-                merged_pn = private_notes or (ex.get("private_notes") or "")
-                conn.execute(
-                    """
-                    UPDATE books SET
-                        shelf = ?, custom_shelves = ?, my_rating = ?, decimal_rating = ?,
-                        average_rating = COALESCE(?, average_rating), rating_delta = ?,
-                        pages = COALESCE(?, pages), date_read = COALESCE(NULLIF(?, ''), date_read),
-                        my_review = ?, private_notes = ?, read_count = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        shelf, json.dumps(custom_shelves, ensure_ascii=False), my_rating, dec_rating,
-                        avg_rating, rating_delta, pages, date_read or "",
-                        merged_review, merged_pn, read_count, book_id,
-                    ),
-                )
-                updated += 1
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO books VALUES (
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,?
-                    )
-                    """,
-                    (
-                        book_id, gr_id or None, title, None,
-                        author, (row.get("Additional Authors") or "").strip() or None, None,
-                        None, None, lang, "edition",
-                        isbn or None, isbn13 or None, publisher or None, binding or None,
-                        platform, shelf, json.dumps(custom_shelves, ensure_ascii=False),
-                        my_rating, dec_rating, avg_rating, rating_delta,
-                        pages, year_pub, orig_pub or year_pub,
-                        date_read, date_added, "", read_count,
-                        review, private_notes, "", None,
-                        "[]", 1, None, None, 0, None,
-                        0, 0, 0.0, json.dumps(["goodreads"], ensure_ascii=False),
-                        None, None, None, 0, None, None, None, "[]",
-                        None, 0, None, 0, avg_rating, 0,
-                        None, None, None, "{}",
-                    ),
-                )
-                imported += 1
-        conn.commit()
+        with conn:
+            result = import_goodreads(conn, ctx, csv_text, **options)
+        if not options.get("preview"):
+            _invalidate_caches(ctx["db_path"])
+        return result
     finally:
         conn.close()
-    _invalidate_caches(ctx.get("db_path"))
-    return {"imported": imported, "updated": updated, "skipped": skipped, "total": imported + updated}
 
 
 USER_STORE = UserStore(USERS_DB_PATH, DATA_DIR, USERS_DATA_DIR)
@@ -836,22 +808,40 @@ AUTH = AuthManager()
 AUTH.bind_user_store(USER_STORE)
 
 
-def _safe_join_under(base_dir: str, rel_path: str):
+def _safe_join_under_status(base_dir: str, rel_path: str):
+    """Return (full_path, status_code). 403 for traversal/invalid path, 404 for missing file."""
     if not rel_path or "\x00" in rel_path:
-        return None
+        return None, 403
     rel_clean = rel_path.replace("\\", "/").lstrip("/")
     if not rel_clean:
-        return None
+        return None, 403
     base_real = os.path.realpath(base_dir)
     full_real = os.path.realpath(os.path.join(base_real, rel_clean))
     try:
         if os.path.commonpath([base_real, full_real]) != base_real:
-            return None
+            return None, 403
     except ValueError:
-        return None
+        return None, 403
     if not os.path.isfile(full_real):
+        return None, 404
+    return full_real, 200
+
+
+def _safe_join_under(base_dir: str, rel_path: str):
+    full, _ = _safe_join_under_status(base_dir, rel_path)
+    return full
+
+
+def _parse_pos_int(raw, *, min_val: int = 0, max_val: int = 1000000):
+    if raw is None or raw == "" or isinstance(raw, bool):
         return None
-    return full_real
+    s = str(raw).strip()
+    if not re.fullmatch(r"[0-9]{1,7}", s):
+        return None
+    val = int(s)
+    if min_val <= val <= max_val:
+        return val
+    return None
 
 
 def _sanitize_book_for_visitor(book: dict) -> dict:
@@ -867,9 +857,20 @@ def _load_auth_config(args) -> dict:
 
 
 class LibraryHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        try:
+            self.request.settimeout(30.0)
+        except OSError:
+            pass
+        super().setup()
+
     def log_message(self, fmt, *args):
         # Quiet clean logging
         pass
+
+    def _accepts_gzip(self) -> bool:
+        ae = self.headers.get("Accept-Encoding") or ""
+        return "gzip" in ae.lower()
 
     def _send_security_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -883,9 +884,12 @@ class LibraryHandler(BaseHTTPRequestHandler):
     def _client_key(self) -> str:
         peer = self.client_address[0] if self.client_address else "unknown"
         if _trust_proxy or peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-            xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-            if xff:
-                return xff
+            raw_xff = self.headers.get("X-Forwarded-For") or ""
+            parts = [p.strip() for p in raw_xff.split(",") if p.strip()]
+            if parts:
+                # Standard reverse proxies append the real peer IP to the right;
+                # using the rightmost entry prevents leftmost spoofing bypasses.
+                return parts[-1]
         return peer
 
     def _get_session_cookie(self) -> str:
@@ -900,8 +904,41 @@ class LibraryHandler(BaseHTTPRequestHandler):
         morsel = jar.get(SESSION_COOKIE_NAME)
         return morsel.value if morsel else ""
 
-    def _auth_state(self) -> dict:
-        return AUTH.resolve_state(self._get_session_cookie())
+    def handle_one_request(self):
+        # All permission checks and storage resolution must use the same identity.
+        self._request_auth = None
+        return super().handle_one_request()
+
+    @staticmethod
+    def _with_integrations(state):
+        if not state.get("can_sync"):
+            return dict(state, hardcover=False, pipeline=False, local_context=False)
+        # run_all.py writes the main vault and needs a local export as its source.
+        # A browser import or an isolated data directory isn't that source.
+        try:
+            local = not os.environ.get("BIBLIOTECA_DATA_DIR") and bool(find_latest_goodreads_csv())
+        except OSError:
+            local = False
+        local_context = not os.environ.get("BIBLIOTECA_DATA_DIR") and (has_ebook_sources() or is_zlibrary_configured())
+        return dict(state, hardcover=bool(get_hardcover_token()), pipeline=local, local_context=local_context)
+
+    def _auth_state(self, *, refresh=False) -> dict:
+        if not refresh and self._request_auth is not None:
+            return self._request_auth
+        state = AUTH.resolve_state(self._get_session_cookie())
+        if state["role"] == "setup":
+            # Do not let the first visitor through a reverse proxy claim the owner's files.
+            try:
+                host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
+            except ValueError:
+                host = None
+            state["setup_local"] = (
+                self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+                and host in ("127.0.0.1", "localhost", "::1")
+                and not any(self.headers.get(k) for k in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP"))
+            )
+        self._request_auth = state
+        return state
 
     def _build_session_cookie_header(self, value: str, max_age: int) -> str:
         parts = [
@@ -916,6 +953,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
         return "; ".join(parts)
 
     def _check_same_origin(self) -> bool:
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return False
         origin = (self.headers.get("Origin") or "").strip()
         if not origin:
             return True
@@ -926,7 +965,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
         if not origin_host:
             return False
         allowed = set()
-        for hdr in ("Host", "X-Forwarded-Host"):
+        for hdr in (("Host", "X-Forwarded-Host") if _trust_proxy else ("Host",)):
             val = self.headers.get(hdr) or ""
             for part in val.split(","):
                 h = part.strip().lower()
@@ -934,9 +973,29 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     allowed.add(h)
         return origin_host in allowed
 
+    def _same_account(self, state):
+        expected = self.headers.get("X-Library-Account")
+        current = (state.get("user") or {}).get("id") or state["role"]
+        if expected and expected != current:
+            self._send_json({"error": "Ha cambiado la sesión. Vuelve a abrir la biblioteca.", "session_changed": True}, 409)
+            return False
+        return True
+
     def _require_read(self) -> bool:
         st = self._auth_state()
+        if not self._same_account(st):
+            return False
         if not st["can_read"]:
+            # Allow unauthenticated guests to read an explicitly requested public user library
+            # when no site-wide viewer password is set.
+            if not AUTH.has_viewer_password and st.get("public_libraries"):
+                req_u = (
+                    urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("u", [""])[0]
+                    or self.headers.get("X-Library-User")
+                    or ""
+                ).strip().lower()
+                if req_u and any(pub["username"] == req_u for pub in st["public_libraries"]):
+                    return True
             self._send_json(
                 {"error": "Se requiere contraseña de acceso", "auth_required": True},
                 401,
@@ -949,6 +1008,14 @@ class LibraryHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Origen de petición no permitido"}, 403)
             return False
         st = self._auth_state()
+        if not self._same_account(st):
+            return False
+        parsed_path = urllib.parse.urlparse(self.path)
+        if not parsed_path.path.startswith("/api/admin/"):
+            target = urllib.parse.parse_qs(parsed_path.query).get("u", [""])[0] or self.headers.get("X-Library-User")
+            if target and target.strip().lower() != (st.get("user") or {}).get("username"):
+                self._send_json({"error": "Solo puedes modificar tu propia biblioteca"}, 403)
+                return False
         if not st["can_write"]:
             msg = (
                 "Modo solo lectura: inicia sesión para hacer cambios"
@@ -971,7 +1038,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Origen de petición no permitido"}, 403)
             return False
         st = self._auth_state()
-        if not (st.get("is_admin") and st.get("can_write")):
+        manage = self.path.startswith("/api/admin/") or self.path.startswith("/api/auth/setup-admin")
+        if not (st.get("can_write") and st.get("can_manage_users" if manage else "can_sync")):
             self._send_json({"error": "Acceso de administrador requerido"}, 403)
             return False
         return True
@@ -1005,7 +1073,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
             is_self = bool(cur_user and cur_user["id"] == target["id"]) or (
                 target["is_primary"] and cur_user is None and auth.get("role") in ("local", "admin")
             )
-            if not (target.get("library_public") or is_self or auth.get("is_admin")):
+            if not (target.get("library_public") or is_self):
                 return None, ("Esta biblioteca es privada", 403)
             st = USER_STORE.resolve_storage(target)
             st["owner"] = {
@@ -1057,28 +1125,36 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, payload, status=200, extra_headers=None):
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        use_gzip = len(raw) >= 1024 and self._accepts_gzip()
+        body = gzip.compress(raw, compresslevel=5) if use_gzip else raw
         self.send_response(status)
         self._send_security_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra_headers or []):
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(body)
 
-    def _send_file(self, path: str, no_cache: bool = False, extra_headers=None):
+    def _send_file(self, path: str, no_cache: bool = False, extra_headers=None, immutable_version: str = ""):
         if not path or not os.path.isfile(path):
             self.send_error(404, "Not found")
             return
         st = os.stat(path)
-        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        ver = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+        etag = f'"{ver}"'
+        is_immutable = bool(immutable_version and immutable_version == ver)
+        cache_hdr = "public, max-age=31536000, immutable" if is_immutable else ("no-cache, must-revalidate" if no_cache else "")
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self._send_security_headers()
             self.send_header("ETag", etag)
-            if no_cache:
-                self.send_header("Cache-Control", "no-cache, must-revalidate")
+            if cache_hdr:
+                self.send_header("Cache-Control", cache_hdr)
             for k, v in (extra_headers or []):
                 self.send_header(k, v)
             self.end_headers()
@@ -1089,24 +1165,40 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 ctype = "application/manifest+json"
             else:
                 ctype = "application/octet-stream"
+        compressible = ctype.startswith("text/") or ctype in (
+            "application/javascript",
+            "text/javascript",
+            "application/json",
+            "application/manifest+json",
+            "image/svg+xml",
+        )
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "application/manifest+json"):
             ctype += "; charset=utf-8"
         with open(path, "rb") as f:
             data = f.read()
+        use_gzip = compressible and len(data) >= 1024 and self._accepts_gzip()
+        body = gzip.compress(data, compresslevel=5) if use_gzip else data
         self.send_response(200)
         self._send_security_headers()
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("ETag", etag)
-        if no_cache:
-            self.send_header("Cache-Control", "no-cache, must-revalidate")
+        if cache_hdr:
+            self.send_header("Cache-Control", cache_hdr)
         for k, v in (extra_headers or []):
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(body)
 
     _VERSIONED_STATIC_RE = re.compile(
-        r'(/static/(?:styles\.css|features\.js|analytics\.js|users\.js|app\.js))(?:\?v=[^"\'\s]*)?'
+        r'(/static/(?:styles\.css|vendor/fonts/fonts\.css|features\.js|bookdive\.js|analytics\.js|users\.js|year\.js|wrapped\.js|app\.js))(?:\?v=[^"\'\s]*)?'
+    )
+    _VERSIONED_STATIC_FILES = (
+        "styles.css", "vendor/fonts/fonts.css", "features.js", "bookdive.js",
+        "analytics.js", "users.js", "year.js", "wrapped.js", "app.js",
     )
 
     def _send_index_html(self):
@@ -1115,24 +1207,44 @@ class LibraryHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
             return
         idx_st = os.stat(index_path)
-        version_parts = [f"{idx_st.st_mtime_ns:x}-{idx_st.st_size:x}"]
+        stat_sig = [(idx_st.st_mtime_ns, idx_st.st_size)]
+        for rel in self._VERSIONED_STATIC_FILES:
+            full = os.path.join(STATIC_DIR, rel)
+            try:
+                ast = os.stat(full)
+                stat_sig.append((ast.st_mtime_ns, ast.st_size))
+            except OSError:
+                stat_sig.append((0, 0))
+        sig_tuple = tuple(stat_sig)
 
-        def _inject_ver(match):
-            asset_url = match.group(1)
-            rel = asset_url[len("/static/"):]
-            full = _safe_join_under(STATIC_DIR, rel)
-            if not full:
-                return match.group(0)
-            ast = os.stat(full)
-            ver = f"{ast.st_mtime_ns:x}-{ast.st_size:x}"
-            version_parts.append(ver)
-            return f"{asset_url}?v={ver}"
+        with _cache_lock:
+            cached_hit = _index_html_cache["sig"] == sig_tuple and _index_html_cache["data"]
+            etag = _index_html_cache["etag"] if cached_hit else ""
+            data = _index_html_cache["data"] if cached_hit else b""
 
-        with open(index_path, "r", encoding="utf-8") as f:
-            html = self._VERSIONED_STATIC_RE.sub(_inject_ver, f.read())
+        if not cached_hit:
+            version_parts = [f"{idx_st.st_mtime_ns:x}-{idx_st.st_size:x}"]
 
-        data = html.encode("utf-8")
-        etag = '"' + "_".join(version_parts) + '"'
+            def _inject_ver(match):
+                asset_url = match.group(1)
+                rel = asset_url[len("/static/"):]
+                full = _safe_join_under(STATIC_DIR, rel)
+                if not full:
+                    return match.group(0)
+                ast = os.stat(full)
+                ver = f"{ast.st_mtime_ns:x}-{ast.st_size:x}"
+                version_parts.append(ver)
+                return f"{asset_url}?v={ver}"
+
+            with open(index_path, "r", encoding="utf-8") as f:
+                html_txt = self._VERSIONED_STATIC_RE.sub(_inject_ver, f.read())
+            data = html_txt.encode("utf-8")
+            etag = '"' + "_".join(version_parts) + '"'
+            with _cache_lock:
+                _index_html_cache["sig"] = sig_tuple
+                _index_html_cache["etag"] = etag
+                _index_html_cache["data"] = data
+
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self._send_security_headers()
@@ -1141,29 +1253,58 @@ class LibraryHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        use_gzip = len(data) >= 1024 and self._accepts_gzip()
+        body = gzip.compress(data, compresslevel=5) if use_gzip else data
         self.send_response(200)
         self._send_security_headers()
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-cache, must-revalidate")
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(body)
 
-    def _read_json_body(self) -> dict:
+    def _read_body(self, max_size=MAX_JSON_BODY_BYTES):
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             raise ValueError("Content-Length inválido")
         if length <= 0:
-            return {}
-        if length > MAX_JSON_BODY_BYTES:
+            return b""
+        if length > max_size:
             raise OverflowError("Cuerpo demasiado grande")
-        raw = self.rfile.read(length).decode("utf-8", errors="replace")
-        data = json.loads(raw)
+        return self.rfile.read(length)
+
+    def _read_json_body(self, max_size=MAX_JSON_BODY_BYTES) -> dict:
+        raw = self._read_body(max_size)
+        if not raw:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("Se esperaba un objeto JSON")
         return data
+
+    def _read_json_or_400(self, max_size=MAX_JSON_BODY_BYTES):
+        try:
+            return self._read_json_body(max_size)
+        except OverflowError:
+            self._send_json({"error": "Petición demasiado grande"}, 413)
+            return None
+        except Exception:
+            self._send_json({"error": "JSON inválido"}, 400)
+            return None
+
+    def _read_credentials(self):
+        body = self._read_json_body(16 * 1024)
+        fields = ("username", "password", "display_name", "code", "role", "current_password", "new_password")
+        if any(not isinstance(body.get(key, ""), str) for key in fields):
+            raise ValueError("Se esperaban campos de texto")
+        if any(not isinstance(body.get(key, False), bool) for key in ("is_active", "library_public")):
+            raise ValueError("Se esperaban campos booleanos")
+        return body
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -1172,7 +1313,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
         # Auth status & invitation lookup (always accessible)
         if path == "/api/auth/status":
-            return self._send_json(self._auth_state())
+            return self._send_json(self._with_integrations(self._auth_state()))
 
         if path == "/api/auth/invite":
             client_key = self._client_key()
@@ -1209,20 +1350,24 @@ class LibraryHandler(BaseHTTPRequestHandler):
             )
         if path.startswith("/static/"):
             rel = urllib.parse.unquote(path[len("/static/"):])
-            full = _safe_join_under(STATIC_DIR, rel)
+            full, st_code = _safe_join_under_status(STATIC_DIR, rel)
             if full:
-                return self._send_file(full, no_cache=True)
-            return self.send_error(403)
+                ver_q = (qs.get("v", [""])[0] or "").strip()
+                return self._send_file(full, no_cache=True, immutable_version=ver_q)
+            return self.send_error(st_code)
 
         # Protected assets & API routes
         if path.startswith("/assets/"):
             if not self._require_read():
                 return
             rel = urllib.parse.unquote(path[len("/assets/"):])
-            full = _safe_join_under(ASSETS_DIR, rel)
+            ctx, err = self._resolve_library_context(qs)
+            if err or ctx.get("library_private"):
+                return self.send_error(403)
+            full, st_code = _safe_join_under_status(os.path.join(_library_root(ctx), "assets"), rel)
             if full:
-                return self._send_file(full, no_cache=True)
-            return self.send_error(403)
+                return self._send_file(full, extra_headers=[("Cache-Control", "private, no-store")])
+            return self.send_error(st_code)
 
         if path.startswith("/api/"):
             if not self._require_read():
@@ -1285,13 +1430,13 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 })
             conn = _conn(ctx)
             try:
-                books = [_row_to_book(r) for r in conn.execute("SELECT * FROM books").fetchall()]
+                books = [enrich_from_catalog(_row_to_book(r)) for r in conn.execute("SELECT * FROM books").fetchall()]
                 for b in books:
-                    b["cover_missing"] = _is_bad_cover(b.get("cover_path"))
+                    b["cover_missing"] = _is_bad_cover(b.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
                     books = [_sanitize_book_for_visitor(b) for b in books]
                 analytics = _get_analytics_cached(conn, ctx)
-                meta = _get_meta_cached(conn, ctx)
+                meta = _get_meta_cached(conn, ctx) if ctx["can_write_target"] else {}
                 reading_goals = _load_reading_goals(ctx)
                 return self._send_json({
                     "books": books,
@@ -1315,7 +1460,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if ctx.get("library_private"):
                 return self._send_json({"error": "Esta biblioteca es privada"}, 403)
             book_id = urllib.parse.unquote(m_gr_rev.group(1))
-            force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+            req_refresh = (qs.get("refresh", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+            force_refresh = req_refresh and bool(ctx.get("can_write_target")) and not AUTH.strict_read_only
             conn = _conn(ctx)
             try:
                 row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
@@ -1339,7 +1485,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
                 if not row:
                     return self._send_json({"error": "Libro no encontrado"}, 404)
-                book = _row_to_book(row)
+                book = enrich_from_catalog(_row_to_book(row))
+                book["cover_missing"] = _is_bad_cover(book.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
                     book = _sanitize_book_for_visitor(book)
                 hls = [
@@ -1393,7 +1540,16 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
             conn = _conn(ctx)
             try:
-                books = [_row_to_book(r) for r in conn.execute("SELECT * FROM books").fetchall()]
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                scope = qs.get("scope", ["to-read"])[0]
+                query = qs.get("q", [""])[0].strip()[:180]
+                if scope in {"general", "catalog"}:
+                    return self._send_json(recommend_external(
+                        corpus, mode=mode, max_pages=max_pages, genre=genre,
+                        language=language, min_rating=min_rating, fiction=fiction, sort_by=sort_by,
+                        exclude_ids=exclude_ids, limit=limit, query=query,
+                    ))
+                books = [enrich_from_catalog(_row_to_book(r)) for r in conn.execute("SELECT * FROM books").fetchall()]
                 analytics = _get_analytics_cached(conn, ctx)
                 result = compute_recommendations(
                     books,
@@ -1408,9 +1564,208 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     sort_by=sort_by,
                     exclude_ids=exclude_ids,
                     limit=limit,
-                    series_list=analytics.get("series"),
+                    series_list=analytics.get("series"), corpus=corpus, query=query,
                 )
                 return self._send_json(result)
+            finally:
+                conn.close()
+
+        if path == "/api/bookdive/meta":
+            ctx, ctx_err = self._resolve_library_context(qs)
+            if ctx_err:
+                return self._send_json({"error": ctx_err[0]}, ctx_err[1])
+            if ctx.get("library_private"):
+                return self._send_json({"dimensions": BOOKDIVE_DIMENSIONS, "stats": {}, "correlations": {}})
+            scope = (qs.get("scope", ["to-read"])[0] or "to-read").strip()
+            shelf = (qs.get("shelf", ["all"])[0] or "all").strip()
+            catalog_mode = (qs.get("catalog_mode", ["exclude_read"])[0] or "exclude_read").strip()
+            fiction = (qs.get("fiction", [""])[0] or "").strip()
+            length = (qs.get("length", [""])[0] or "").strip()
+            era = (qs.get("era", [""])[0] or "").strip()
+            conn = _conn(ctx)
+            try:
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                pool = filter_bookdive_corpus(
+                    corpus,
+                    scope=scope,
+                    shelf=shelf,
+                    catalog_mode=catalog_mode,
+                    fiction=fiction,
+                    length=length,
+                    era=era,
+                )
+                corr_sig = (scope, shelf, catalog_mode, fiction, length, era)
+                corr_cache = corpus.get("_corr_cache")
+                corr = corr_cache.get(corr_sig) if isinstance(corr_cache, dict) else None
+                if corr is None:
+                    corr = compute_correlation_matrix(pool if len(pool) >= 3 else corpus["items"])
+                    if isinstance(corr_cache, dict):
+                        if len(corr_cache) > 32:
+                            corr_cache.clear()
+                        corr_cache[corr_sig] = corr
+                return self._send_json({
+                    "dimensions": BOOKDIVE_DIMENSIONS,
+                    "stats": corpus["stats"],
+                    "scope_total": len(pool),
+                    "correlations": corr,
+                })
+            finally:
+                conn.close()
+
+        if path == "/api/bookdive/search":
+            ctx, ctx_err = self._resolve_library_context(qs)
+            if ctx_err:
+                return self._send_json({"error": ctx_err[0]}, ctx_err[1])
+            if ctx.get("library_private"):
+                return self._send_json({"items": []})
+            q = (qs.get("q", [""])[0] or "").strip()
+            include_catalog = (qs.get("include_catalog", ["1"])[0] or "1").strip().lower() not in ("0", "false", "no")
+            try:
+                limit = max(1, min(40, int(qs.get("limit", ["15"])[0] or 15)))
+            except ValueError:
+                limit = 15
+            conn = _conn(ctx)
+            try:
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                items = search_books_autocomplete(corpus, q, limit=limit, include_catalog=include_catalog)
+                return self._send_json({"items": items})
+            finally:
+                conn.close()
+
+        if path == "/api/bookdive/sliders":
+            ctx, ctx_err = self._resolve_library_context(qs)
+            if ctx_err:
+                return self._send_json({"error": ctx_err[0]}, ctx_err[1])
+            if ctx.get("library_private"):
+                return self._send_json({"items": [], "histograms": {}, "total_in_scope": 0, "active_dimensions": []})
+            scope = (qs.get("scope", ["to-read"])[0] or "to-read").strip()
+            shelf = (qs.get("shelf", ["all"])[0] or "all").strip()
+            catalog_mode = (qs.get("catalog_mode", ["exclude_read"])[0] or "exclude_read").strip()
+            fiction = (qs.get("fiction", [""])[0] or "").strip()
+            length = (qs.get("length", [""])[0] or "").strip()
+            era = (qs.get("era", [""])[0] or "").strip()
+            try:
+                limit = max(1, min(60, int(qs.get("limit", ["20"])[0] or 20)))
+            except ValueError:
+                limit = 20
+            targets = {}
+            raw_targets = (qs.get("targets", [""])[0] or "").strip()
+            if raw_targets:
+                try:
+                    parsed_t = json.loads(raw_targets)
+                    if isinstance(parsed_t, dict):
+                        targets = parsed_t
+                except Exception:
+                    pass
+            # Also accept individual d_<id>=val query params
+            for dim in BOOKDIVE_DIMENSIONS:
+                dk = f"d_{dim['id']}"
+                if dk in qs and qs[dk] and qs[dk][0] != "":
+                    try:
+                        targets[dim["id"]] = float(qs[dk][0])
+                    except ValueError:
+                        pass
+            conn = _conn(ctx)
+            try:
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                res = search_by_sliders(
+                    corpus,
+                    targets,
+                    scope=scope,
+                    shelf=shelf,
+                    catalog_mode=catalog_mode,
+                    fiction=fiction,
+                    length=length,
+                    era=era,
+                    limit=limit,
+                )
+                res["stats"] = corpus["stats"]
+                return self._send_json(res)
+            finally:
+                conn.close()
+
+        if path == "/api/bookdive/seeds":
+            ctx, ctx_err = self._resolve_library_context(qs)
+            if ctx_err:
+                return self._send_json({"error": ctx_err[0]}, ctx_err[1])
+            if ctx.get("library_private"):
+                return self._send_json({"items": [], "seeds": [], "total_in_scope": 0})
+            scope = (qs.get("scope", ["to-read"])[0] or "to-read").strip()
+            shelf = (qs.get("shelf", ["all"])[0] or "all").strip()
+            catalog_mode = (qs.get("catalog_mode", ["exclude_read"])[0] or "exclude_read").strip()
+            fiction = (qs.get("fiction", [""])[0] or "").strip()
+            length = (qs.get("length", [""])[0] or "").strip()
+            era = (qs.get("era", [""])[0] or "").strip()
+            exclude_read = (qs.get("exclude_read", ["1"])[0] or "1").strip().lower() not in ("0", "false", "no")
+            raw_seeds = (qs.get("seed_ids", [""])[0] or "").strip()
+            seed_ids = [s.strip() for s in raw_seeds.split(",") if s.strip()][:10]
+            try:
+                limit = max(1, min(60, int(qs.get("limit", ["20"])[0] or 20)))
+            except ValueError:
+                limit = 20
+            conn = _conn(ctx)
+            try:
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                res = search_by_seeds(
+                    corpus,
+                    seed_ids,
+                    scope=scope,
+                    shelf=shelf,
+                    catalog_mode=catalog_mode,
+                    exclude_read=exclude_read,
+                    fiction=fiction,
+                    length=length,
+                    era=era,
+                    limit=limit,
+                )
+                res["stats"] = corpus["stats"]
+                return self._send_json(res)
+            finally:
+                conn.close()
+
+        if path == "/api/bookdive/neighbors":
+            ctx, ctx_err = self._resolve_library_context(qs)
+            if ctx_err:
+                return self._send_json({"error": ctx_err[0]}, ctx_err[1])
+            if ctx.get("library_private"):
+                return self._send_json({"error": "Esta biblioteca es privada"}, 403)
+            focal_id = (qs.get("book_id", [""])[0] or "").strip()
+            scope = (qs.get("scope", ["library"])[0] or "library").strip()
+            shelf = (qs.get("shelf", ["all"])[0] or "all").strip()
+            catalog_mode = (qs.get("catalog_mode", ["all"])[0] or "all").strip()
+            fiction = (qs.get("fiction", [""])[0] or "").strip()
+            length = (qs.get("length", [""])[0] or "").strip()
+            era = (qs.get("era", [""])[0] or "").strip()
+            exclude_read = (qs.get("exclude_read", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+            try:
+                limit = max(4, min(24, int(qs.get("limit", ["18"])[0] or 18)))
+            except ValueError:
+                limit = 18
+            conn = _conn(ctx)
+            try:
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                if not focal_id:
+                    # Pick default focal: highest-rated favorite or first available book
+                    cands = search_books_autocomplete(corpus, "", limit=1)
+                    if not cands:
+                        return self._send_json({"focal": None, "nodes": [], "edges": [], "scope_total": 0})
+                    focal_id = cands[0]["id"]
+                graph = compute_neighborhood_graph(
+                    corpus,
+                    focal_id,
+                    scope=scope,
+                    shelf=shelf,
+                    catalog_mode=catalog_mode,
+                    exclude_read=exclude_read,
+                    fiction=fiction,
+                    length=length,
+                    era=era,
+                    neighbors_limit=limit,
+                )
+                if graph is None:
+                    return self._send_json({"error": "Libro no encontrado en el índice"}, 404)
+                graph["stats"] = corpus["stats"]
+                return self._send_json(graph)
             finally:
                 conn.close()
 
@@ -1444,14 +1799,16 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if not self._require_admin():
                 return
             with _pipeline_lock:
-                return self._send_json(dict(_pipeline_state))
+                snap = _snapshot_pipeline_state()
+            return self._send_json(snap)
 
         if path == "/api/covers/status":
             if not auth["can_write"]:
                 return self._send_json({"error": "Acceso denegado"}, 403)
             ctx, _ = self._resolve_library_context(for_write=True)
             with _covers_lock:
-                return self._send_json(dict(_get_covers_state(ctx["db_path"])))
+                snap = _snapshot_covers_state(ctx["db_path"])
+            return self._send_json(snap)
 
         if path == "/api/zlibrary/status":
             if not self._require_admin():
@@ -1540,8 +1897,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
             except Exception:
                 radius = 2
             can_write = bool(ctx.get("can_write_target"))
-            allow_local = bool(ctx.get("is_primary"))
-            allow_zlib = bool(ctx.get("is_admin") and ctx.get("is_primary"))
+            allow_local = bool(ctx.get("is_primary") and can_write and not os.environ.get("BIBLIOTECA_DATA_DIR"))
+            allow_zlib = bool(ctx.get("is_admin") and allow_local)
             conn = _conn(ctx)
             try:
                 ctx_payload, err = _build_highlight_context_payload(
@@ -1573,8 +1930,14 @@ class LibraryHandler(BaseHTTPRequestHandler):
             random_one = (qs.get("random", [""])[0] or "").strip() == "1"
             review_mode = (qs.get("review_mode", [""])[0] or "").strip() == "1"
             export_fmt = (qs.get("format", [""])[0] or "").strip().lower()
-            limit = min(500, max(1, int(qs.get("limit", ["80"])[0] or 80)))
-            offset = max(0, int(qs.get("offset", ["0"])[0] or 0))
+            try:
+                limit = min(500, max(1, int(qs.get("limit", ["80"])[0] or 80)))
+            except ValueError:
+                limit = 80
+            try:
+                offset = max(0, int(qs.get("offset", ["0"])[0] or 0))
+            except ValueError:
+                offset = 0
 
             conn = _conn(ctx)
             try:
@@ -1653,14 +2016,14 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     # Anki-ready TSV (Front \t Back \t Tags)
                     lines = []
                     for r in rows:
-                        front = (r["quote"] or "").replace("\t", " ").replace("\n", "<br>")
+                        front = html_lib.escape((r["quote"] or "").replace("\t", " ")).replace("\n", "<br>")
                         back_parts = []
                         if (r.get("note") or "").strip():
-                            back_parts.append(f"<b>Apunte:</b> {r['note'].strip()}")
+                            back_parts.append(f"<b>Apunte:</b> {html_lib.escape(r['note'].strip())}")
                         meta_line = f"{r['book_title']} — {r['book_author']}"
                         if r.get("page_number"):
                             meta_line += f" (Pág. {r['page_number']})"
-                        back_parts.append(f"<i>{meta_line}</i>")
+                        back_parts.append(f"<i>{html_lib.escape(meta_line)}</i>")
                         back = "<br><br>".join(back_parts).replace("\t", " ").replace("\n", "<br>")
                         tag_list = ["milibroteca"]
                         if r.get("primary_genre"):
@@ -1703,7 +2066,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     extra_headers=[("Retry-After", str(retry_after))],
                 )
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except OverflowError:
                 return self._send_json({"error": "Petición demasiado grande"}, 413)
             except Exception:
@@ -1752,7 +2115,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     extra_headers=[("Retry-After", str(retry_after))],
                 )
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except OverflowError:
                 return self._send_json({"error": "Petición demasiado grande"}, 413)
             except Exception:
@@ -1762,10 +2125,12 @@ class LibraryHandler(BaseHTTPRequestHandler):
             username = (body.get("username") or "").strip()
             display_name = (body.get("display_name") or "").strip()
             password = body.get("password") or ""
-            user, err = USER_STORE.redeem_invitation(code, username, password, display_name=display_name)
+            if not code and AUTH.open_registration and USER_STORE.has_admin():
+                user, err = USER_STORE.create_user(username, password, display_name=display_name)
+            else:
+                user, err = USER_STORE.redeem_invitation(code, username, password, display_name=display_name)
             if err:
-                if "invitación" in err.lower():
-                    AUTH.record_failure(client_key)
+                AUTH.record_failure(client_key)
                 return self._send_json({"error": err}, 400)
             AUTH.clear_failures(client_key)
             token = AUTH.sign_user_session(user)
@@ -1777,16 +2142,20 @@ class LibraryHandler(BaseHTTPRequestHandler):
             )
 
         if path == "/api/auth/setup-admin":
-            if not self._require_admin(write_op=True):
+            state = self._auth_state()
+            if state["role"] == "setup":
+                if not state.get("setup_local") or not self._check_same_origin() or self.headers.get_content_type() != "application/json":
+                    return self._send_json({"error": "Crea la cuenta principal desde el servidor local."}, 403)
+            elif not self._require_admin(write_op=True):
                 return
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except Exception:
                 return self._send_json({"error": "JSON inválido"}, 400)
             username = (body.get("username") or "").strip()
             display_name = (body.get("display_name") or "").strip()
             password = body.get("password") or ""
-            library_public = bool(body.get("library_public", True))
+            library_public = body.get("library_public") is True
             user, err = USER_STORE.bootstrap_primary_admin(
                 username,
                 password,
@@ -1806,6 +2175,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
         if path == "/api/auth/logout":
             if not self._check_same_origin():
                 return self._send_json({"error": "Origen de petición no permitido"}, 403)
+            if not self._same_account(self._auth_state()):
+                return
+            AUTH.revoke_session(self._get_session_cookie())
             cookie_hdr = self._build_session_cookie_header("", 0)
             return self._send_json(
                 AUTH.resolve_state(""),
@@ -1819,27 +2191,52 @@ class LibraryHandler(BaseHTTPRequestHandler):
         # POST /api/account/import-goodreads -> Import Goodreads CSV into current user's library
         if path == "/api/account/import-goodreads":
             try:
-                body = self._read_json_body()
-            except OverflowError:
-                return self._send_json({"error": "El archivo CSV es demasiado grande (máximo 8 MB)"}, 413)
-            except Exception:
-                return self._send_json({"error": "JSON inválido"}, 400)
-            csv_text = body.get("csv_text") or ""
-            ctx, _ = self._resolve_library_context(for_write=True)
-            try:
-                res = _import_goodreads_csv_into_ctx(ctx, csv_text)
+                body = self._read_json_body(32 * 1024 * 1024)
+                ctx, _ = self._resolve_library_context(for_write=True)
+                res = _import_goodreads_csv_into_ctx(
+                    ctx, body.get("csv_text"),
+                    include_reviews=body.get("include_reviews", True) is True,
+                    include_private_notes=body.get("include_private_notes") is True,
+                    preview=body.get("preview") is True,
+                )
                 return self._send_json({"ok": True, **res})
+            except OverflowError:
+                return self._send_json({"error": "El CSV es demasiado grande (máximo 32 MB)."}, 413)
             except ValueError as exc:
                 return self._send_json({"error": str(exc)}, 400)
-            except Exception as exc:
-                return self._send_json({"error": f"Error importando CSV: {exc}"}, 500)
+            except (OSError, sqlite3.Error):
+                return self._send_json({"error": "No se pudo guardar la biblioteca. Vuelve a intentarlo."}, 500)
+
+        if path == "/api/account/import-annotations":
+            params = urllib.parse.parse_qs(parsed.query)
+            ctx, _ = self._resolve_library_context(for_write=True)
+            preview = params.get("preview") == ["1"]
+            conn = _conn(ctx)
+            try:
+                raw = self._read_body(MAX_UPLOAD)
+                with conn:
+                    result = import_annotations(
+                        conn, ctx, raw, params.get("source", [""])[0],
+                        book_id=params.get("book_id", [""])[0], preview=preview,
+                    )
+                if not preview:
+                    _invalidate_caches(ctx["db_path"])
+                return self._send_json({"ok": True, **result})
+            except OverflowError:
+                return self._send_json({"error": "El archivo supera el límite de 48 MB."}, 413)
+            except ValueError as exc:
+                return self._send_json({"error": str(exc)}, 400)
+            except (OSError, sqlite3.Error):
+                return self._send_json({"error": "No se pudieron guardar las anotaciones."}, 500)
+            finally:
+                conn.close()
 
         # Admin: create user directly
         if path == "/api/admin/users":
             if not self._require_admin(write_op=True):
                 return
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except Exception:
                 return self._send_json({"error": "JSON inválido"}, 400)
             user, err = USER_STORE.create_user(
@@ -1848,7 +2245,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 display_name=body.get("display_name") or "",
                 role=(body.get("role") or "user").strip(),
                 is_primary=False,
-                library_public=bool(body.get("library_public", False)),
+                library_public=False,
             )
             if err:
                 return self._send_json({"error": err}, 400)
@@ -1888,17 +2285,26 @@ class LibraryHandler(BaseHTTPRequestHandler):
         if path == "/api/pipeline/run":
             if not self._require_admin(write_op=True):
                 return
-            body = self._read_json_body()
+            if not self._with_integrations(self._auth_state())["pipeline"]:
+                return self._send_json({"error": "No hay una exportación local de Goodreads configurada."}, 422)
+            body = self._read_json_or_400()
+            if body is None:
+                return
             skip_drive = bool(body.get("skip_drive", False))
             skip_enrich = bool(body.get("skip_enrich", False))
             with _pipeline_lock:
                 if _pipeline_state["running"]:
-                    return self._send_json({"started": False, "message": "El pipeline ya está en ejecución", **_pipeline_state}, 409)
-                _pipeline_state["running"] = True
-                _pipeline_state["started_at"] = datetime.now().isoformat(timespec="seconds")
-                _pipeline_state["finished_at"] = None
-                _pipeline_state["exit_code"] = None
-                _pipeline_state["logs"] = ["Iniciando actualización de biblioteca..."]
+                    busy_snap = _snapshot_pipeline_state()
+                else:
+                    busy_snap = None
+                    _pipeline_state["running"] = True
+                    _pipeline_state["started_at"] = datetime.now().isoformat(timespec="seconds")
+                    _pipeline_state["finished_at"] = None
+                    _pipeline_state["exit_code"] = None
+                    _pipeline_state["logs"] = ["Iniciando actualización de biblioteca..."]
+                    started_snap = _snapshot_pipeline_state()
+            if busy_snap is not None:
+                return self._send_json({"started": False, "message": "El pipeline ya está en ejecución", **busy_snap}, 409)
 
             def _run_bg():
                 cmd = [sys.executable, "-u", os.path.join(PIPELINE_DIR, "run_all.py")]
@@ -1925,53 +2331,63 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 _invalidate_caches()
 
             threading.Thread(target=_run_bg, daemon=True).start()
-            return self._send_json({"started": True, **_pipeline_state}, 202)
+            return self._send_json({"started": True, **started_snap}, 202)
 
         # POST /api/goals -> Save or clear an annual reading goal
         if path == "/api/goals":
-            body = self._read_json_body()
+            body = self._read_json_or_400()
+            if body is None:
+                return
             year = str(body.get("year") or datetime.now().year).strip()
             if not re.match(r"^\d{4}$", year):
                 return self._send_json({"error": "Año inválido"}, 400)
             raw_target = body.get("target")
-            ctx, _ = self._resolve_library_context(for_write=True)
-            edits_path = ctx["manual_edits_path"]
-            edits = load_json(edits_path, {"book_overrides": {}, "manual_highlights": []})
-            goals = edits.setdefault("reading_goals", {})
-            if raw_target in (None, "", 0, "0"):
-                goals.pop(year, None)
-            else:
+            target_val = None
+            if raw_target not in (None, "", 0, "0"):
                 try:
-                    target = int(raw_target)
-                    if target < 1 or target > 1000:
+                    target_val = int(raw_target)
+                    if target_val < 1 or target_val > 1000:
                         return self._send_json({"error": "El objetivo debe estar entre 1 y 1000"}, 400)
-                    goals[year] = target
                 except (TypeError, ValueError):
                     return self._send_json({"error": "Objetivo inválido"}, 400)
-            save_json(edits_path, edits)
-            return self._send_json({"reading_goals": goals})
+            ctx, _ = self._resolve_library_context(for_write=True)
+            edits_path = ctx["manual_edits_path"]
+            def _mut_goal(edits):
+                goals = edits.setdefault("reading_goals", {})
+                if target_val is None:
+                    goals.pop(year, None)
+                else:
+                    goals[year] = target_val
+            saved = update_json(edits_path, lambda: {"book_overrides": {}, "manual_highlights": []}, _mut_goal)
+            return self._send_json({"reading_goals": saved.get("reading_goals", {})})
 
         # POST /api/books -> Create a new book manually (e.g. physical book not yet in Goodreads)
         if path == "/api/books":
-            body = self._read_json_body()
-            title = (body.get("title") or "").strip()
-            author = (body.get("author") or "").strip()
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            raw_title = body.get("title")
+            raw_author = body.get("author")
+            if not isinstance(raw_title, str) or not isinstance(raw_author, str):
+                return self._send_json({"error": "Título y autor deben ser texto"}, 400)
+            title = raw_title.strip()
+            author = raw_author.strip()
             if not title or not author:
                 return self._send_json({"error": "Título y autor son obligatorios"}, 400)
 
-            shelf = (body.get("shelf") or "to-read").strip()
+            shelf = (body.get("shelf") if isinstance(body.get("shelf"), str) else "to-read").strip()
             if shelf not in ("read", "currently-reading", "to-read", "forgotten"):
                 shelf = "to-read"
-            platform = (body.get("platform") or "Físico").strip() or "Físico"
-            primary_genre = (body.get("primary_genre") or "").strip() or None
+            platform = (body.get("platform") if isinstance(body.get("platform"), str) else "Físico").strip() or "Físico"
+            primary_genre = (body.get("primary_genre") if isinstance(body.get("primary_genre"), str) else "").strip() or None
             nf_set = get_nonfiction_genres()
-            is_fiction = (0 if primary_genre in nf_set else 1) if primary_genre else 1
-            language = (body.get("language") or "es").strip().lower() or "es"
+            is_fiction = (0 if primary_genre in nf_set else 1) if primary_genre else None
+            language = (body.get("language") if isinstance(body.get("language"), str) else "es").strip().lower() or "es"
             pages = None
             if body.get("pages") not in (None, ""):
                 try:
                     pg = int(body["pages"])
-                    if pg > 0:
+                    if 0 < pg <= 1000000:
                         pages = pg
                 except (TypeError, ValueError):
                     pass
@@ -1985,10 +2401,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         my_rating = max(1, min(5, int(round(dr))))
                 except (TypeError, ValueError):
                     pass
-            date_started = (body.get("date_started") or "").strip() or None
-            date_read = (body.get("date_read") or "").strip() or None
-            if shelf == "read" and not date_read:
-                date_read = datetime.now().strftime("%Y-%m-%d")
+            date_started = valid_date(body.get("date_started")) or None
+            date_read = valid_date(body.get("date_read")) or None
+            if (body.get("date_read") and not date_read) or (body.get("date_started") and not date_started):
+                return self._send_json({"error": "La fecha de lectura no es válida."}, 400)
             date_added = datetime.now().strftime("%Y-%m-%d")
             synopsis = (body.get("synopsis") or "").strip()
             my_review = (body.get("my_review") or "").strip()
@@ -2065,44 +2481,13 @@ class LibraryHandler(BaseHTTPRequestHandler):
             ctx, _ = self._resolve_library_context(for_write=True)
             conn = _conn(ctx)
             try:
-                conn.execute("""
-                    INSERT INTO books VALUES (
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,
-                        ?,?,?,?,?,?,?,?,?,?,?
-                    )
-                """, (
-                    new_book["id"], new_book["goodreads_id"], new_book["title"], new_book["original_title"],
-                    new_book["author"], new_book["additional_authors"], new_book["author_country"],
-                    new_book["author_country_code"], new_book["author_gender"], new_book["language"],
-                    new_book["language_source"], new_book["isbn"], new_book["isbn13"], new_book["publisher"],
-                    new_book["binding"], new_book["platform"], new_book["shelf"],
-                    json.dumps(new_book["custom_shelves"], ensure_ascii=False),
-                    new_book["my_rating"], new_book["decimal_rating"], new_book["average_rating"],
-                    new_book["rating_delta"], new_book["pages"], new_book["year_published"],
-                    new_book["original_pub_year"], new_book["date_read"], new_book["date_added"],
-                    new_book["date_started"], new_book["read_count"], new_book["my_review"],
-                    new_book["private_notes"], new_book["synopsis"], new_book["primary_genre"],
-                    json.dumps(new_book["genres"], ensure_ascii=False), new_book["is_fiction"],
-                    new_book["cover_path"], new_book["kobo_percent_read"], new_book["reading_seconds"],
-                    new_book["pages_per_hour"], new_book["highlight_count"], new_book["note_count"],
-                    new_book["highlight_density"], json.dumps(new_book["sources"], ensure_ascii=False),
-                    new_book["hc_book_id"], new_book["hc_slug"], new_book["hc_rating"], new_book["hc_ratings_count"],
-                    new_book["hc_user_book_id"], new_book["hc_user_rating"], new_book["hc_user_status"],
-                    json.dumps(new_book["hc_moods"], ensure_ascii=False),
-                    new_book["ol_rating"], new_book["ol_ratings_count"],
-                    new_book["gb_rating"], new_book["gb_ratings_count"],
-                    new_book["consensus_rating"], new_book["progress_count"],
-                    new_book.get("series_name"), new_book.get("series_position"), new_book.get("series_total"),
-                    json.dumps(new_book.get("series_catalog") or {}, ensure_ascii=False),
-                ))
+                insert_book(conn, new_book)
                 conn.commit()
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                edits.setdefault("manual_books", []).append(new_book)
-                save_json(ctx["manual_edits_path"], edits)
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.setdefault("manual_books", []).append(new_book),
+                )
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
                 created = _row_to_book(conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone())
@@ -2111,12 +2496,138 @@ class LibraryHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
 
+        # POST /api/bookdive/add-to-tbr -> Add an external catalog book from BookDive directly to user's TBR
+        if path == "/api/bookdive/add-to-tbr":
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            catalog_id = body.get("catalog_id")
+            catalog_id = catalog_id.strip() if isinstance(catalog_id, str) else ""
+            if not catalog_id:
+                return self._send_json({"error": "catalog_id es obligatorio"}, 400)
+            ctx, _ = self._resolve_library_context(for_write=True)
+            conn = _conn(ctx)
+            try:
+                # Build/fetch corpus BEFORE acquiring BEGIN IMMEDIATE write lock
+                corpus = _get_bookdive_corpus_cached(conn, ctx)
+                entry = corpus["by_id"].get(catalog_id)
+                if not entry:
+                    return self._send_json({"error": "Libro no encontrado en el catálogo"}, 404)
+                if entry.get("in_library"):
+                    return self._send_json({
+                        "already_in_library": True,
+                        "book_id": entry["library_book_id"],
+                        "shelf": entry["shelf"],
+                    }, 200)
+
+                conn.execute("BEGIN IMMEDIATE")
+                # Re-check under write lock in case of concurrent add-to-tbr for same book
+                existing = conn.execute(
+                    "SELECT id, shelf FROM books WHERE (goodreads_id IS NOT NULL AND goodreads_id = ?) OR (LOWER(title) = LOWER(?) AND LOWER(author) = LOWER(?)) LIMIT 1",
+                    (entry.get("goodreads_id") or "", entry["title"], entry["author"]),
+                ).fetchone()
+                if existing:
+                    conn.rollback()
+                    return self._send_json({
+                        "already_in_library": True,
+                        "book_id": existing["id"],
+                        "shelf": existing["shelf"],
+                    }, 200)
+
+                title = entry["title"]
+                author = entry["author"]
+                primary_genre = entry.get("primary_genre")
+                is_fiction = entry.get("is_fiction")
+                from_seed = catalog_id.startswith("cat:seed:")
+                book_id = stable_id("manual", title.lower(), author.lower(), str(time.time()))
+                date_added = datetime.now().strftime("%Y-%m-%d")
+                new_book = {
+                    "id": book_id,
+                    "goodreads_id": entry.get("goodreads_id"),
+                    "title": title,
+                    "original_title": entry.get("original_title"),
+                    "author": author,
+                    "additional_authors": None,
+                    "author_country": None,
+                    "author_country_code": None,
+                    "author_gender": None,
+                    "language": entry.get("language") or None,
+                    "language_source": "catalog",
+                    "isbn": None,
+                    "isbn13": entry.get("isbn13"),
+                    "publisher": None,
+                    "binding": None,
+                    "platform": None,
+                    "shelf": "to-read",
+                    "custom_shelves": [],
+                    "my_rating": 0,
+                    "decimal_rating": None,
+                    "average_rating": entry.get("ext_rating") if from_seed else None,
+                    "rating_delta": None,
+                    "pages": entry.get("pages"),
+                    "year_published": entry.get("year_published") or entry.get("original_pub_year"),
+                    "original_pub_year": entry.get("original_pub_year"),
+                    "date_read": None,
+                    "date_added": date_added,
+                    "date_started": None,
+                    "read_count": 0,
+                    "my_review": "",
+                    "private_notes": "",
+                    "synopsis": entry.get("synopsis") or "",
+                    "primary_genre": primary_genre,
+                    "genres": entry.get("genres") or ([primary_genre] if primary_genre else []),
+                    "is_fiction": is_fiction,
+                    "cover_path": None,
+                    "kobo_percent_read": None,
+                    "reading_seconds": 0,
+                    "pages_per_hour": None,
+                    "highlight_count": 0,
+                    "note_count": 0,
+                    "highlight_density": 0.0,
+                    "sources": ["manual", "bookdive_catalog"],
+                    "hc_book_id": entry.get("hc_book_id"),
+                    "hc_slug": entry.get("hc_slug"),
+                    "hc_rating": entry.get("ext_rating") if entry.get("hc_book_id") else None,
+                    "hc_ratings_count": entry.get("ext_votes") if entry.get("hc_book_id") else 0,
+                    "hc_user_book_id": None,
+                    "hc_user_rating": None,
+                    "hc_user_status": None,
+                    "hc_moods": entry.get("hc_moods") or [],
+                    "ol_rating": None,
+                    "ol_ratings_count": 0,
+                    "gb_rating": None,
+                    "gb_ratings_count": 0,
+                    "consensus_rating": entry.get("ext_rating"),
+                    "progress_count": 0,
+                    "series_name": entry.get("series_name"),
+                    "series_position": entry.get("series_position"),
+                    "series_total": None,
+                    "series_catalog": {},
+                }
+                insert_book(conn, new_book)
+                conn.commit()
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.setdefault("manual_books", []).append(new_book),
+                )
+                _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
+                _invalidate_caches(ctx["db_path"])
+                created = _row_to_book(conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone())
+                created["cover_missing"] = True
+                return self._send_json({"added": True, "book": created}, 201)
+            finally:
+                conn.close()
+
         # POST /api/hardcover/sync-batch -> Sync multiple books to user's Hardcover account (admin only)
         if path == "/api/hardcover/sync-batch":
             if not self._require_admin(write_op=True):
                 return
-            body = self._read_json_body()
-            book_ids = body.get("book_ids") or []
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            raw_ids = body.get("book_ids") or []
+            book_ids = [bid for bid in raw_ids if isinstance(bid, str)] if isinstance(raw_ids, list) else []
             token = get_hardcover_token()
             if not token:
                 return self._send_json({"error": "No hay token de Hardcover configurado"}, 400)
@@ -2204,8 +2715,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
         # POST /api/covers/refresh-missing -> Automatically fetch covers for all missing or placeholder books
         if path == "/api/covers/refresh-missing":
-            body = self._read_json_body()
-            req_ids = body.get("book_ids") if isinstance(body.get("book_ids"), list) else None
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            req_ids = [x for x in body.get("book_ids", []) if isinstance(x, str)] if isinstance(body.get("book_ids"), list) else None
             ctx, _ = self._resolve_library_context(for_write=True)
             scope_key = ctx["db_path"]
             conn = _conn(ctx)
@@ -2218,13 +2731,15 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 id_set = set(req_ids)
                 targets = [b for b in all_books if b["id"] in id_set]
             else:
-                targets = [b for b in all_books if _is_bad_cover(b.get("cover_path"))]
+                targets = [b for b in all_books if _is_bad_cover(b.get("cover_path"), ctx)]
 
+            busy_snap = None
+            done_snap = None
             with _covers_lock:
                 cstate = _get_covers_state(scope_key)
                 if cstate["running"]:
-                    return self._send_json({"started": False, "message": "Ya hay una actualización de portadas en curso", **cstate}, 409)
-                if not targets:
+                    busy_snap = _snapshot_covers_state(scope_key)
+                elif not targets:
                     cstate.update({
                         "running": False,
                         "total": 0,
@@ -2237,25 +2752,31 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         "recent": [],
                         "updated_ids": [],
                     })
-                    return self._send_json({"started": False, "message": "Todos los libros ya tienen portada válida", **cstate}, 200)
-                cstate.update({
-                    "running": True,
-                    "total": len(targets),
-                    "processed": 0,
-                    "updated": 0,
-                    "failed": 0,
-                    "started_at": datetime.now().isoformat(timespec="seconds"),
-                    "finished_at": None,
-                    "current_title": targets[0]["title"],
-                    "recent": [],
-                    "updated_ids": [],
-                })
+                    done_snap = _snapshot_covers_state(scope_key)
+                else:
+                    cstate.update({
+                        "running": True,
+                        "total": len(targets),
+                        "processed": 0,
+                        "updated": 0,
+                        "failed": 0,
+                        "started_at": datetime.now().isoformat(timespec="seconds"),
+                        "finished_at": None,
+                        "current_title": targets[0]["title"],
+                        "recent": [],
+                        "updated_ids": [],
+                    })
+                    start_snap = _snapshot_covers_state(scope_key)
+            if busy_snap is not None:
+                return self._send_json({"started": False, "message": "Ya hay una actualización de portadas en curso", **busy_snap}, 409)
+            if done_snap is not None:
+                return self._send_json({"started": False, "message": "Todos los libros ya tienen portada válida", **done_snap}, 200)
 
             def _run_covers_bg():
-                token = get_hardcover_token() if ctx.get("is_admin") else ""
+                token = get_hardcover_token() if ctx.get("is_admin") and ctx.get("is_primary") else ""
 
                 def _worker(book):
-                    res = fetch_cover_for_book(book, app_root=PROJECT_ROOT, token=token)
+                    res = fetch_cover_for_book(book, app_root=_library_root(ctx), token=token)
                     return book, res
 
                 try:
@@ -2273,6 +2794,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
                                 continue
 
                             if res.get("ok"):
+                                if not os.path.isfile(scope_key):
+                                    # User DB was deleted while cover fetch was in flight
+                                    continue
                                 c = _conn(ctx)
                                 try:
                                     _persist_book_cover(c, bk["id"], res["cover_path"], ctx=ctx)
@@ -2310,8 +2834,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         st["current_title"] = ""
 
             threading.Thread(target=_run_covers_bg, daemon=True).start()
-            with _covers_lock:
-                return self._send_json({"started": True, **_get_covers_state(scope_key)}, 202)
+            return self._send_json({"started": True, **start_snap}, 202)
 
         # POST /api/books/<id>/zlibrary/search -> Search EPUB candidates + daily quota (admin only)
         m_zl_s = re.match(r"^/api/books/(.+)/zlibrary/search$", path)
@@ -2448,7 +2971,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 if not row:
                     return self._send_json({"error": "Libro no encontrado"}, 404)
                 book = _row_to_book(row)
-                hc_tok = get_hardcover_token() if ctx.get("is_admin") else ""
+                hc_tok = get_hardcover_token() if ctx.get("is_admin") and ctx.get("is_primary") else ""
                 synopsis, source = fetch_synopsis_for_book(book, hc_token=hc_tok)
                 if not synopsis:
                     return self._send_json({
@@ -2469,9 +2992,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
         m_cov = re.match(r"^/api/books/(.+)/refresh-cover$", path)
         if m_cov:
             book_id = urllib.parse.unquote(m_cov.group(1))
-            body = self._read_json_body()
-            skip_urls = set(body.get("skip_urls") or [])
-            exclude_hashes = set(body.get("exclude_hashes") or [])
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            skip_urls = {x for x in (body.get("skip_urls") or []) if isinstance(x, str)} if isinstance(body.get("skip_urls"), list) else set()
+            exclude_hashes = {x for x in (body.get("exclude_hashes") or []) if isinstance(x, str)} if isinstance(body.get("exclude_hashes"), list) else set()
             ctx, _ = self._resolve_library_context(for_write=True)
             conn = _conn(ctx)
             try:
@@ -2481,14 +3006,15 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 book = _row_to_book(row)
                 cur_cov = book.get("cover_path")
                 if cur_cov:
-                    cur_abs = os.path.join(PROJECT_ROOT, cur_cov.replace("\\", "/"))
+                    cur_abs = os.path.join(_library_root(ctx), cur_cov.replace("\\", "/"))
                     cur_md5 = file_md5(cur_abs)
                     if cur_md5:
                         exclude_hashes.add(cur_md5)
 
                 res = fetch_cover_for_book(
                     book,
-                    app_root=PROJECT_ROOT,
+                    app_root=_library_root(ctx),
+                    token=None if ctx.get("is_admin") and ctx.get("is_primary") else "",
                     exclude_hashes=exclude_hashes or None,
                     skip_urls=skip_urls or None,
                 )
@@ -2589,14 +3115,13 @@ class LibraryHandler(BaseHTTPRequestHandler):
         m_prog = re.match(r"^/api/books/(.+)/progress$", path)
         if m_prog:
             book_id = urllib.parse.unquote(m_prog.group(1))
-            body = self._read_json_body()
-            note_text = (body.get("note_text") or "").strip()
-            raw_page = body.get("page")
-            raw_pct = body.get("percent")
-            page_val = int(raw_page) if raw_page not in (None, "") and str(raw_page).isdigit() else None
-            pct_val = int(raw_pct) if raw_pct not in (None, "") and str(raw_pct).isdigit() else None
-            if pct_val is not None:
-                pct_val = max(0, min(100, pct_val))
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            raw_note = body.get("note_text")
+            note_text = raw_note.strip() if isinstance(raw_note, str) else ""
+            page_val = _parse_pos_int(body.get("page"), min_val=0, max_val=1000000)
+            pct_val = _parse_pos_int(body.get("percent"), min_val=0, max_val=100)
             if page_val is None and pct_val is None and not note_text:
                 return self._send_json({"error": "Indica página, porcentaje o un comentario"}, 400)
 
@@ -2612,7 +3137,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 elif page_val is None and pct_val is not None and book.get("pages"):
                     page_val = max(1, round(book["pages"] * pct_val / 100.0))
 
-                created_at = (body.get("created_at") or "").strip() or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+                raw_created = body.get("created_at")
+                created_at = (raw_created.strip() if isinstance(raw_created, str) else "") or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
                 prog_id = stable_id("man_prog", book_id, created_at, str(page_val), str(pct_val), note_text[:40])
                 entry = {
                     "id": prog_id,
@@ -2631,9 +3157,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE books SET progress_count = ? WHERE id = ?", (prog_cnt, book_id))
                 conn.commit()
 
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                edits.setdefault("manual_progress", []).append(entry)
-                save_json(ctx["manual_edits_path"], edits)
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.setdefault("manual_progress", []).append(entry),
+                )
 
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
@@ -2645,8 +3173,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/books/(.+)/highlights$", path)
         if m:
             book_id = urllib.parse.unquote(m.group(1))
-            body = self._read_json_body()
-            raw_items = body.get("items") if isinstance(body.get("items"), list) else [body]
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            raw_items = [x for x in body.get("items", []) if isinstance(x, dict)] if isinstance(body.get("items"), list) else [body]
             created_list = []
 
             ctx, _ = self._resolve_library_context(for_write=True)
@@ -2656,30 +3186,35 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 if not brow:
                     return self._send_json({"error": "Libro no encontrado"}, 404)
                 book = _row_to_book(brow)
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                hl_meta = load_json(ctx["highlight_meta_path"], {"favorites": {}, "tags": {}})
+                new_fav_ids = []
+                new_tags_map = {}
 
                 for idx, item in enumerate(raw_items):
-                    quote = (item.get("quote") or "").strip()
-                    note = (item.get("note") or "").strip()
+                    quote = (item.get("quote") if isinstance(item.get("quote"), str) else "").strip()
+                    note = (item.get("note") if isinstance(item.get("note"), str) else "").strip()
                     if not quote and not note:
                         continue
                     if not quote:
                         quote = "[Apunte personal de lectura]"
 
-                    color = (item.get("color") or "yellow").lower()
+                    raw_col = item.get("color")
+                    color = (raw_col if isinstance(raw_col, str) else "yellow").lower()
                     if color not in COLOR_MAP_HEX:
                         color = "yellow"
                     color_hex = COLOR_MAP_HEX[color]
-                    chapter = (item.get("chapter") or "").strip()
-                    page_raw = item.get("page_number")
-                    page_num = int(page_raw) if page_raw not in (None, "") and str(page_raw).isdigit() else None
-                    created_at = (item.get("created_at") or "").strip() or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+                    chapter = (item.get("chapter") if isinstance(item.get("chapter"), str) else "").strip()
+                    page_num = _parse_pos_int(item.get("page_number"), min_val=1, max_val=1000000)
+                    raw_created = item.get("created_at")
+                    created_at = (raw_created.strip() if isinstance(raw_created, str) else "") or datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
                     is_fav = 1 if item.get("is_favorite") else 0
                     raw_tags = item.get("tags") or []
                     if isinstance(raw_tags, str):
                         raw_tags = [t.strip().lstrip("#").lower() for t in re.split(r"[,;\s]+", raw_tags) if t.strip()]
-                    tags = sorted({t.strip().lstrip("#").lower() for t in raw_tags if t.strip()})
+                    elif isinstance(raw_tags, list):
+                        raw_tags = [str(t).strip().lstrip("#").lower() for t in raw_tags if isinstance(t, (str, int, float))]
+                    else:
+                        raw_tags = []
+                    tags = sorted({t for t in raw_tags if t})
 
                     progress = round(min(1.0, max(0.0, page_num / max(1, book["pages"]))), 4) if (page_num and book.get("pages")) else None
                     hl_id = stable_id("man_hl", book_id, quote[:60], created_at, str(page_num), str(idx))
@@ -2700,11 +3235,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         "is_favorite": is_fav,
                         "tags": tags,
                     }
-                    edits.setdefault("manual_highlights", []).append(new_hl)
                     if is_fav:
-                        hl_meta.setdefault("favorites", {})[hl_id] = True
+                        new_fav_ids.append(hl_id)
                     if tags:
-                        hl_meta.setdefault("tags", {})[hl_id] = tags
+                        new_tags_map[hl_id] = tags
 
                     conn.execute("""
                         INSERT OR REPLACE INTO highlights (
@@ -2726,9 +3260,6 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 if not created_list:
                     return self._send_json({"error": "Debes escribir una cita o un apunte."}, 400)
 
-                save_json(ctx["manual_edits_path"], edits)
-                save_json(ctx["highlight_meta_path"], hl_meta)
-
                 hl_cnt = conn.execute("SELECT COUNT(*) FROM highlights WHERE book_id = ?", (book_id,)).fetchone()[0]
                 nt_cnt = conn.execute("SELECT COUNT(*) FROM highlights WHERE book_id = ? AND TRIM(COALESCE(note,'')) != ''", (book_id,)).fetchone()[0]
                 dens = round(hl_cnt / (book["pages"] / 100.0), 2) if book.get("pages") else 0.0
@@ -2740,6 +3271,19 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     WHERE id = ?
                 """, (hl_cnt, nt_cnt, dens, json.dumps(sources, ensure_ascii=False), book_id))
                 conn.commit()
+
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.setdefault("manual_highlights", []).extend(created_list),
+                )
+                if new_fav_ids or new_tags_map:
+                    def _mut_hl_meta(hm):
+                        for fid in new_fav_ids:
+                            hm.setdefault("favorites", {})[fid] = True
+                        for tid, tlist in new_tags_map.items():
+                            hm.setdefault("tags", {})[tid] = tlist
+                    update_json(ctx["highlight_meta_path"], lambda: {"favorites": {}, "tags": {}}, _mut_hl_meta)
 
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
@@ -2764,7 +3308,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if not cur_u:
                 return self._send_json({"error": "Debes iniciar sesión con una cuenta de usuario"}, 401)
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except Exception:
                 return self._send_json({"error": "JSON inválido"}, 400)
 
@@ -2772,7 +3316,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if "display_name" in body:
                 kwargs["display_name"] = body.get("display_name")
             if "library_public" in body:
-                kwargs["library_public"] = bool(body.get("library_public"))
+                kwargs["library_public"] = body["library_public"]
             new_pw = body.get("new_password")
             if new_pw:
                 cur_pw = body.get("current_password") or ""
@@ -2789,45 +3333,35 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 extra_headers.append(("Set-Cookie", self._build_session_cookie_header(token, SESSION_TTL_SECONDS)))
                 state_after = AUTH.resolve_state(token)
             else:
-                state_after = self._auth_state()
-            return self._send_json({"ok": True, "user": updated_u, "auth": state_after}, 200, extra_headers=extra_headers)
+                state_after = self._auth_state(refresh=True)
+            return self._send_json({"ok": True, "user": updated_u, "auth": self._with_integrations(state_after)}, 200, extra_headers=extra_headers)
 
-        # PATCH /api/admin/users/<user_id> -> Admin updates another user (role, active, public, display_name, password reset)
+        # Account credentials and visibility belong to the reader. A forgotten
+        # password can be reset locally by the server operator.
         m_adm_u = re.match(r"^/api/admin/users/([^/]+)$", path)
         if m_adm_u:
             if not self._require_admin(write_op=True):
                 return
             target_id = urllib.parse.unquote(m_adm_u.group(1))
             try:
-                body = self._read_json_body()
+                body = self._read_credentials()
             except Exception:
                 return self._send_json({"error": "JSON inválido"}, 400)
-            kwargs = {}
-            if "display_name" in body:
-                kwargs["display_name"] = body.get("display_name")
-            if "role" in body:
-                kwargs["role"] = body.get("role")
-            if "is_active" in body:
-                kwargs["is_active"] = bool(body.get("is_active"))
-            if "library_public" in body:
-                kwargs["library_public"] = bool(body.get("library_public"))
-            if body.get("password"):
-                kwargs["password"] = body.get("password")
+            if {"password", "new_password", "library_public"} & body.keys():
+                return self._send_json({"error": "Solo el titular puede modificar estos datos desde su cuenta."}, 403)
+            kwargs = {key: body[key] for key in ("display_name", "role", "is_active") if key in body}
             updated_u, err = USER_STORE.update_user(target_id, **kwargs)
             if err:
                 return self._send_json({"error": err}, 400)
-            extra_headers = []
-            auth = self._auth_state()
-            if auth.get("user") and auth["user"]["id"] == updated_u["id"] and body.get("password"):
-                token = AUTH.sign_user_session(updated_u)
-                extra_headers.append(("Set-Cookie", self._build_session_cookie_header(token, SESSION_TTL_SECONDS)))
-            return self._send_json({"ok": True, "user": updated_u}, 200, extra_headers=extra_headers)
+            return self._send_json({"ok": True, "user": updated_u})
 
         # PATCH /api/highlights/<hl_id>/meta -> toggle favorite, concept tags, and/or mark reviewed
         m_hl = re.match(r"^/api/highlights/(.+)/meta$", path)
         if m_hl:
             hl_id = urllib.parse.unquote(m_hl.group(1))
-            body = self._read_json_body()
+            body = self._read_json_or_400()
+            if body is None:
+                return
             ctx, _ = self._resolve_library_context(for_write=True)
             conn = _conn(ctx)
             try:
@@ -2847,7 +3381,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     raw_t = body["tags"]
                     if isinstance(raw_t, str):
                         raw_t = [t.strip().lstrip("#").lower() for t in re.split(r"[,;\s]+", raw_t) if t.strip()]
-                    cur_tags = sorted({t.strip().lstrip("#").lower() for t in (raw_t or []) if t.strip()})
+                    elif isinstance(raw_t, list):
+                        raw_t = [str(t).strip().lstrip("#").lower() for t in raw_t if isinstance(t, (str, int, float))]
+                    else:
+                        raw_t = []
+                    cur_tags = sorted({t for t in raw_t if t})
                 if body.get("reviewed"):
                     cur_rev = datetime.now().isoformat(timespec="seconds")
 
@@ -2857,18 +3395,18 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 )
                 conn.commit()
 
-                hl_meta = load_json(ctx["highlight_meta_path"], {"favorites": {}, "tags": {}, "last_reviewed": {}})
-                if cur_fav:
-                    hl_meta.setdefault("favorites", {})[hl_id] = True
-                else:
-                    hl_meta.setdefault("favorites", {}).pop(hl_id, None)
-                if cur_tags:
-                    hl_meta.setdefault("tags", {})[hl_id] = cur_tags
-                else:
-                    hl_meta.setdefault("tags", {}).pop(hl_id, None)
-                if cur_rev:
-                    hl_meta.setdefault("last_reviewed", {})[hl_id] = cur_rev
-                save_json(ctx["highlight_meta_path"], hl_meta)
+                def _mut_meta(hl_meta):
+                    if cur_fav:
+                        hl_meta.setdefault("favorites", {})[hl_id] = True
+                    else:
+                        hl_meta.setdefault("favorites", {}).pop(hl_id, None)
+                    if cur_tags:
+                        hl_meta.setdefault("tags", {})[hl_id] = cur_tags
+                    else:
+                        hl_meta.setdefault("tags", {}).pop(hl_id, None)
+                    if cur_rev:
+                        hl_meta.setdefault("last_reviewed", {})[hl_id] = cur_rev
+                update_json(ctx["highlight_meta_path"], lambda: {"favorites": {}, "tags": {}, "last_reviewed": {}}, _mut_meta)
                 _invalidate_caches(ctx["db_path"])
                 return self._send_json({"id": hl_id, "is_favorite": cur_fav, "tags": cur_tags, "last_reviewed_at": cur_rev})
             finally:
@@ -2878,7 +3416,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
         m_hl_edit = re.match(r"^/api/highlights/([^/]+)$", path)
         if m_hl_edit:
             hl_id = urllib.parse.unquote(m_hl_edit.group(1))
-            body = self._read_json_body()
+            body = self._read_json_or_400()
+            if body is None:
+                return
             ctx, _ = self._resolve_library_context(for_write=True)
             conn = _conn(ctx)
             try:
@@ -2892,19 +3432,43 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 brow = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
                 book = _row_to_book(brow) if brow else {"title": "", "author": "", "pages": None}
 
-                quote = (body["quote"].strip() if "quote" in body and body["quote"] is not None else hl["quote"]) or "[Apunte personal de lectura]"
-                note = body["note"].strip() if "note" in body and body["note"] is not None else (hl.get("note") or "")
-                color = (body.get("color") or hl.get("color") or "yellow").lower()
+                if "quote" in body and body["quote"] is not None:
+                    if not isinstance(body["quote"], str):
+                        return self._send_json({"error": "La cita debe ser texto"}, 400)
+                    quote = body["quote"].strip() or "[Apunte personal de lectura]"
+                else:
+                    quote = hl["quote"] or "[Apunte personal de lectura]"
+                if "note" in body and body["note"] is not None:
+                    if not isinstance(body["note"], str):
+                        return self._send_json({"error": "El apunte debe ser texto"}, 400)
+                    note = body["note"].strip()
+                else:
+                    note = hl.get("note") or ""
+                raw_col = body.get("color")
+                color = (raw_col if isinstance(raw_col, str) else (hl.get("color") or "yellow")).lower()
                 if color not in COLOR_MAP_HEX:
                     color = "yellow"
                 color_hex = COLOR_MAP_HEX[color]
-                chapter = body["chapter"].strip() if "chapter" in body and body["chapter"] is not None else (hl.get("chapter") or "")
+                if "chapter" in body and body["chapter"] is not None:
+                    if not isinstance(body["chapter"], str):
+                        return self._send_json({"error": "El capítulo debe ser texto"}, 400)
+                    chapter = body["chapter"].strip()
+                else:
+                    chapter = hl.get("chapter") or ""
                 if "page_number" in body:
-                    pr = body["page_number"]
-                    page_num = int(pr) if pr not in (None, "") and str(pr).isdigit() else None
+                    page_num = _parse_pos_int(body["page_number"], min_val=1, max_val=1000000)
+                    progress = (
+                        round(min(1.0, max(0.0, page_num / max(1, book["pages"]))), 4)
+                        if (page_num and book.get("pages"))
+                        else None
+                    )
                 else:
                     page_num = hl.get("page_number")
-                progress = round(min(1.0, max(0.0, page_num / max(1, book["pages"]))), 4) if (page_num and book.get("pages")) else hl.get("book_progress")
+                    progress = (
+                        round(min(1.0, max(0.0, page_num / max(1, book["pages"]))), 4)
+                        if (page_num and book.get("pages"))
+                        else hl.get("book_progress")
+                    )
 
                 conn.execute("""
                     UPDATE highlights
@@ -2921,20 +3485,20 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE books SET note_count = ? WHERE id = ?", (nt_cnt, book_id))
                 conn.commit()
 
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                for h_item in edits.get("manual_highlights", []):
-                    if h_item.get("id") == hl_id:
-                        h_item.update({
-                            "quote": quote,
-                            "note": note,
-                            "color": color,
-                            "color_hex": color_hex,
-                            "chapter": chapter,
-                            "page_number": page_num,
-                            "book_progress": progress,
-                        })
-                        break
-                save_json(ctx["manual_edits_path"], edits)
+                def _mut_hl_edit(edits):
+                    for h_item in edits.get("manual_highlights", []):
+                        if h_item.get("id") == hl_id:
+                            h_item.update({
+                                "quote": quote,
+                                "note": note,
+                                "color": color,
+                                "color_hex": color_hex,
+                                "chapter": chapter,
+                                "page_number": page_num,
+                                "book_progress": progress,
+                            })
+                            break
+                update_json(ctx["manual_edits_path"], lambda: {"book_overrides": {}, "manual_highlights": []}, _mut_hl_edit)
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
                 updated_hl = _row_to_hl(conn.execute("SELECT * FROM highlights WHERE id = ?", (hl_id,)).fetchone())
@@ -2944,7 +3508,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/books/"):
             book_id = urllib.parse.unquote(path[len("/api/books/"):])
-            body = self._read_json_body()
+            body = self._read_json_or_400()
+            if body is None:
+                return
             allowed = {
                 "platform", "my_review", "private_notes", "decimal_rating", "primary_genre",
                 "synopsis", "date_started", "date_read", "shelf", "language", "pages", "custom_shelves",
@@ -2952,6 +3518,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
             updates = {k: v for k, v in body.items() if k in allowed}
             if not updates:
                 return self._send_json({"error": "Sin campos editables válidos"}, 400)
+            for str_field in ("platform", "my_review", "private_notes", "primary_genre", "synopsis", "date_started", "date_read", "shelf", "language"):
+                if str_field in updates and updates[str_field] is not None and not isinstance(updates[str_field], str):
+                    return self._send_json({"error": f"El campo {str_field} debe ser texto"}, 400)
 
             ctx, _ = self._resolve_library_context(for_write=True)
             conn = _conn(ctx)
@@ -2962,14 +3531,32 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 book = _row_to_book(row)
 
                 if "shelf" in updates and updates["shelf"] not in ("read", "currently-reading", "to-read", "forgotten"):
-                    updates.pop("shelf", None)
+                    return self._send_json({"error": "Estantería no válida."}, 400)
+
+                for field in ("date_started", "date_read"):
+                    if field in updates and updates[field]:
+                        day = valid_date(updates[field])
+                        if not day:
+                            return self._send_json({"error": "La fecha de lectura no es válida."}, 400)
+                        updates[field] = day
+                if "decimal_rating" in updates and updates["decimal_rating"] not in (None, ""):
+                    try:
+                        rating = float(updates["decimal_rating"])
+                    except (ValueError, TypeError, OverflowError):
+                        rating = 0
+                    if not 0.5 <= rating <= 5:
+                        return self._send_json({"error": "La puntuación debe estar entre 0,5 y 5."}, 400)
+                    updates["decimal_rating"] = round(rating, 2)
 
                 if "pages" in updates:
                     if updates["pages"] in (None, ""):
                         updates.pop("pages", None)
                     else:
-                        pg = int(updates["pages"])
-                        if pg > 0:
+                        try:
+                            pg = int(updates["pages"])
+                        except (ValueError, TypeError, OverflowError):
+                            pg = 0
+                        if 0 < pg <= 1000000:
                             updates["pages"] = pg
                             updates["highlight_density"] = round((book.get("highlight_count") or 0) / (pg / 100.0), 2)
                             if book.get("reading_seconds") and book["reading_seconds"] >= 600:
@@ -2978,7 +3565,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                                 pph = round((pg * max(0.1, pct)) / hours, 1)
                                 updates["pages_per_hour"] = pph if 5.0 <= pph <= 180.0 else None
                         else:
-                            updates.pop("pages", None)
+                            return self._send_json({"error": "El número de páginas no es válido."}, 400)
+
+                if not updates:
+                    return self._send_json({"error": "Sin campos editables válidos"}, 400)
 
                 if "custom_shelves" in updates:
                     raw_cs = updates["custom_shelves"]
@@ -2990,49 +3580,60 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         cs_list = []
                     updates["custom_shelves"] = cs_list
 
-                # Save to manual_edits.json (with per-field metadata for Goodreads-first reconciliation)
-                cur_gr_source = (_get_meta_cached(conn, ctx) or {}).get("goodreads_source") or ""
-                now_iso = datetime.now().isoformat(timespec="seconds")
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "book_overrides_meta": {}, "manual_highlights": []})
-                ov_fields = {k: v for k, v in updates.items() if k in allowed}
-                edits.setdefault("book_overrides", {}).setdefault(book_id, {}).update(ov_fields)
-                bm = edits.setdefault("book_overrides_meta", {}).setdefault(book_id, {})
-                for field_name in ov_fields:
-                    prev_meta = bm.get(field_name) if isinstance(bm.get(field_name), dict) else {}
-                    if prev_meta.get("gr_source") == cur_gr_source and "base_value" in prev_meta:
-                        base_val = prev_meta["base_value"]
-                    else:
-                        base_val = book.get(field_name)
-                    bm[field_name] = {
-                        "updated_at": now_iso,
-                        "base_value": base_val,
-                        "gr_source": cur_gr_source,
-                    }
-                save_json(ctx["manual_edits_path"], edits)
-
-                # Recompute rating_delta if decimal_rating changed
+                # Recompute derived fields so my_rating, rating_delta, and genres stay in sync
                 if "decimal_rating" in updates:
                     if updates["decimal_rating"] in (None, ""):
                         updates["decimal_rating"] = None
+                        updates["my_rating"] = 0
                         updates["rating_delta"] = None
                     else:
                         dr = float(updates["decimal_rating"])
                         updates["decimal_rating"] = dr
+                        updates["my_rating"] = max(1, min(5, int(round(dr))))
                         if book.get("average_rating"):
                             updates["rating_delta"] = round(dr - float(book["average_rating"]), 2)
                 if "primary_genre" in updates and updates["primary_genre"]:
                     nf_set = get_nonfiction_genres()
-                    updates["is_fiction"] = 0 if updates["primary_genre"] in nf_set else 1
+                    pg_new = updates["primary_genre"]
+                    updates["is_fiction"] = 0 if pg_new in nf_set else 1
+                    existing_genres = [g for g in (book.get("genres") or []) if g != pg_new]
+                    updates["genres"] = [pg_new] + existing_genres
                 if "language" in updates and updates["language"]:
                     updates["language_source"] = "manual"
 
                 db_updates = dict(updates)
                 if "custom_shelves" in db_updates:
                     db_updates["custom_shelves"] = json.dumps(db_updates["custom_shelves"], ensure_ascii=False)
+                if "genres" in db_updates:
+                    db_updates["genres"] = json.dumps(db_updates["genres"], ensure_ascii=False)
 
                 set_sql = ", ".join(f"{k} = ?" for k in db_updates.keys())
                 conn.execute(f"UPDATE books SET {set_sql} WHERE id = ?", list(db_updates.values()) + [book_id])
                 conn.commit()
+
+                # Save to manual_edits.json AFTER DB commit (atomic update_json)
+                cur_gr_source = (_get_meta_cached(conn, ctx) or {}).get("goodreads_source") or ""
+                now_iso = datetime.now().isoformat(timespec="seconds")
+                ov_fields = {k: v for k, v in updates.items() if k in allowed}
+                def _mut_book_ov(edits):
+                    edits.setdefault("book_overrides", {}).setdefault(book_id, {}).update(ov_fields)
+                    bm = edits.setdefault("book_overrides_meta", {}).setdefault(book_id, {})
+                    for field_name in ov_fields:
+                        prev_meta = bm.get(field_name) if isinstance(bm.get(field_name), dict) else {}
+                        if prev_meta.get("gr_source") == cur_gr_source and "base_value" in prev_meta:
+                            base_val = prev_meta["base_value"]
+                        else:
+                            base_val = book.get(field_name)
+                        bm[field_name] = {
+                            "updated_at": now_iso,
+                            "base_value": base_val,
+                            "gr_source": cur_gr_source,
+                        }
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "book_overrides_meta": {}, "manual_highlights": []},
+                    _mut_book_ov,
+                )
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
 
@@ -3055,9 +3656,15 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if not self._require_admin(write_op=True):
                 return
             target_id = urllib.parse.unquote(m_del_u.group(1))
+            target_u = USER_STORE.get_user_by_id(target_id)
+            target_db = USER_STORE.resolve_storage(target_u, create_if_missing=False)["db_path"] if target_u else None
             ok, err = USER_STORE.delete_user(target_id)
             if not ok:
                 return self._send_json({"error": err or "No se pudo eliminar el usuario"}, 400)
+            if target_db:
+                _invalidate_caches(target_db)
+                with _covers_lock:
+                    _covers_states.pop(target_db, None)
             return self._send_json({"deleted": target_id})
 
         # Admin: delete invitation
@@ -3093,9 +3700,16 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE books SET highlight_count = ?, note_count = ?, highlight_density = ? WHERE id = ?", (hl_cnt, nt_cnt, dens, book_id))
                 conn.commit()
 
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                edits["manual_highlights"] = [h for h in edits.get("manual_highlights", []) if h.get("id") != hl_id]
-                save_json(ctx["manual_edits_path"], edits)
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.__setitem__("manual_highlights", [h for h in e.get("manual_highlights", []) if h.get("id") != hl_id]),
+                )
+                def _clean_hl_meta(hm):
+                    for bucket in ("favorites", "tags", "last_reviewed"):
+                        if isinstance(hm.get(bucket), dict):
+                            hm[bucket].pop(hl_id, None)
+                update_json(ctx["highlight_meta_path"], lambda: {"favorites": {}, "tags": {}, "last_reviewed": {}}, _clean_hl_meta)
 
                 _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
                 _invalidate_caches(ctx["db_path"])
@@ -3107,24 +3721,38 @@ class LibraryHandler(BaseHTTPRequestHandler):
             book_id = urllib.parse.unquote(path[len("/api/books/"):])
             ctx, _ = self._resolve_library_context(for_write=True)
             if ctx.get("is_primary", True) and not book_id.startswith("manual:"):
-                return self._send_json({"error": "Solo se pueden eliminar libros añadidos manualmente"}, 403)
+                cur_edits = load_json(ctx["manual_edits_path"], {})
+                retained_ids = {b.get("id") for b in cur_edits.get("manual_books", []) if isinstance(b, dict)}
+                if book_id not in retained_ids:
+                    return self._send_json({"error": "Solo se pueden eliminar libros añadidos manualmente"}, 403)
             conn = _conn(ctx)
             try:
                 row = conn.execute("SELECT id FROM books WHERE id = ?", (book_id,)).fetchone()
                 if not row:
                     return self._send_json({"error": "Libro no encontrado"}, 404)
+                del_hl_ids = [r[0] for r in conn.execute("SELECT id FROM highlights WHERE book_id = ?", (book_id,)).fetchall()]
                 conn.execute("DELETE FROM highlights_fts WHERE book_id = ?", (book_id,))
                 conn.execute("DELETE FROM highlights WHERE book_id = ?", (book_id,))
                 conn.execute("DELETE FROM progress_updates WHERE book_id = ?", (book_id,))
                 conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
                 conn.commit()
 
-                edits = load_json(ctx["manual_edits_path"], {"book_overrides": {}, "manual_highlights": []})
-                edits["manual_books"] = [b for b in edits.get("manual_books", []) if b.get("id") != book_id]
-                edits["manual_highlights"] = [h for h in edits.get("manual_highlights", []) if h.get("book_id") != book_id]
-                edits["manual_progress"] = [p for p in edits.get("manual_progress", []) if p.get("book_id") != book_id]
-                edits.get("book_overrides", {}).pop(book_id, None)
-                save_json(ctx["manual_edits_path"], edits)
+                def _mut_del_book(edits):
+                    edits["manual_books"] = [b for b in edits.get("manual_books", []) if b.get("id") != book_id]
+                    edits["manual_highlights"] = [h for h in edits.get("manual_highlights", []) if h.get("book_id") != book_id]
+                    edits["manual_progress"] = [p for p in edits.get("manual_progress", []) if p.get("book_id") != book_id]
+                    edits.get("book_overrides", {}).pop(book_id, None)
+                    edits.get("book_overrides_meta", {}).pop(book_id, None)
+                    if isinstance(edits.get("web_goodreads"), dict) and isinstance(edits["web_goodreads"].get("changes"), dict):
+                        edits["web_goodreads"]["changes"].pop(book_id, None)
+                update_json(ctx["manual_edits_path"], lambda: {"book_overrides": {}, "manual_highlights": []}, _mut_del_book)
+                if del_hl_ids:
+                    def _mut_del_hl_meta(hm):
+                        for bucket in ("favorites", "tags", "last_reviewed"):
+                            if isinstance(hm.get(bucket), dict):
+                                for hid in del_hl_ids:
+                                    hm[bucket].pop(hid, None)
+                    update_json(ctx["highlight_meta_path"], lambda: {"favorites": {}, "tags": {}, "last_reviewed": {}}, _mut_del_hl_meta)
                 _invalidate_caches(ctx["db_path"])
                 return self._send_json({"deleted": book_id})
             finally:
@@ -3135,6 +3763,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
 
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
+    daemon_threads = True
 
 
 def main():
@@ -3147,6 +3776,7 @@ def main():
     parser.add_argument("--viewer-password", default="", help="Contraseña (o hash pbkdf2_sha256) requerida para ver la biblioteca")
     parser.add_argument("--hash-password", action="store_true", help="Genera un hash PBKDF2 seguro para pegar en config/secrets.json y sale")
     parser.add_argument("--create-admin", action="store_true", help="Crea la cuenta principal de administrador en data/users.db y sale")
+    parser.add_argument("--reset-password", metavar="USUARIO", help="Restablece localmente la contraseña y cierra las sesiones del usuario")
     parser.add_argument("--trust-proxy", action="store_true", help="Confía en X-Forwarded-For desde cualquier proxy inverso (por defecto solo loopback)")
     args = parser.parse_args()
 
@@ -3166,15 +3796,28 @@ def main():
         print(hash_password(pwd))
         return
 
+    if args.reset_password:
+        account = USER_STORE.get_user_by_username(args.reset_password)
+        if not account:
+            parser.error("Usuario no encontrado")
+        pwd = getpass.getpass(f"Nueva contraseña para @{account['username']} (mínimo 10 caracteres): ")
+        if getpass.getpass("Repite la contraseña: ") != pwd:
+            parser.error("Las contraseñas no coinciden")
+        _, error = USER_STORE.update_user(account["id"], password=pwd)
+        if error:
+            parser.error(error)
+        print("Contraseña actualizada. Se han cerrado todas las sesiones de la cuenta.")
+        return
+
     if args.create_admin:
         uname = input("Nombre de usuario del administrador (ej. mario): ").strip()
         dname = input("Nombre visible (ej. Mario): ").strip()
-        pwd = getpass.getpass("Contraseña (mínimo 6 caracteres): ")
+        pwd = getpass.getpass("Contraseña (mínimo 10 caracteres): ")
         pwd2 = getpass.getpass("Repite la contraseña: ")
         if pwd != pwd2:
             print("ERROR: Las contraseñas no coinciden.")
             sys.exit(1)
-        user, err = USER_STORE.bootstrap_primary_admin(uname, pwd, display_name=dname, library_public=True)
+        user, err = USER_STORE.bootstrap_primary_admin(uname, pwd, display_name=dname)
         if err:
             print(f"ERROR: {err}")
             sys.exit(1)
@@ -3182,8 +3825,7 @@ def main():
         return
 
     if not os.path.exists(DB_PATH):
-        print(f"ERROR: No existe {DB_PATH}. Ejecuta primero: python pipeline/run_all.py")
-        sys.exit(1)
+        init_empty_library_db(DB_PATH)
 
     auth_cfg = _load_auth_config(args)
     AUTH.configure(**auth_cfg)
@@ -3199,7 +3841,7 @@ def main():
     elif AUTH.accounts_enabled and AUTH.has_viewer_password:
         mode_desc = "multiusuario privado (requiere iniciar sesión o contraseña de visitante)"
     elif AUTH.accounts_enabled:
-        mode_desc = "multiusuario (invitados solo lectura · cuentas independientes por invitación)"
+        mode_desc = "multiusuario (registro abierto)" if AUTH.open_registration else "multiusuario por invitación"
     elif AUTH.has_admin_password and AUTH.has_viewer_password:
         mode_desc = "privado con roles (visitantes con contraseña solo lectura · admin con contraseña)"
     elif AUTH.has_admin_password:
@@ -3207,12 +3849,12 @@ def main():
     elif AUTH.has_viewer_password:
         mode_desc = "privado solo lectura (requiere contraseña de visitante)"
     else:
-        mode_desc = "local abierto (sin contraseña)"
+        mode_desc = "configuración inicial pendiente en el servidor local"
 
     print(f"Biblioteca_App escuchando en http://{args.host}:{args.port}  (Ctrl+C para salir)")
     print(f"Seguridad: {mode_desc}")
     if args.host not in ("127.0.0.1", "localhost", "::1") and not AUTH.strict_read_only and not AUTH.has_admin_password and not AUTH.accounts_enabled:
-        print("AVISO: El servidor escucha fuera de 127.0.0.1 sin contraseña ni --read-only.")
+        print("Configura el propietario en localhost o ejecuta python3 app/server.py --create-admin.")
     if not args.no_browser:
         webbrowser.open(url)
     try:

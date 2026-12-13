@@ -4,6 +4,8 @@ window.LibraryAnalytics = (function () {
   const chartInstances = [];
   const echartInstances = [];
 
+  let renderSeq = 0;
+
   function clearCharts() {
     while (chartInstances.length) {
       try { chartInstances.pop().destroy(); } catch (_) {}
@@ -11,6 +13,17 @@ window.LibraryAnalytics = (function () {
     while (echartInstances.length) {
       try { echartInstances.pop().dispose(); } catch (_) {}
     }
+    window.MiLibrotecaFeatures?.disposeTemporal?.();
+  }
+
+  function bindCardActivate(el, fn) {
+    el.addEventListener("click", fn);
+    el.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fn();
+      }
+    });
   }
 
   function resize() {
@@ -60,7 +73,7 @@ window.LibraryAnalytics = (function () {
 
   function mkChart(canvasId, config) {
     const el = document.getElementById(canvasId);
-    if (!el || typeof Chart === "undefined") return null;
+    if (!el || el.closest(".hidden") || typeof Chart === "undefined") return null;
     const c = new Chart(el.getContext("2d"), config);
     chartInstances.push(c);
     return c;
@@ -68,7 +81,7 @@ window.LibraryAnalytics = (function () {
 
   function mkEChart(divId, option, onClick) {
     const el = document.getElementById(divId);
-    if (!el || typeof echarts === "undefined") return null;
+    if (!el || el.closest(".hidden") || typeof echarts === "undefined") return null;
     const ec = echarts.init(el);
     ec.setOption(option);
     if (onClick) ec.on("click", onClick);
@@ -76,8 +89,84 @@ window.LibraryAnalytics = (function () {
     return ec;
   }
 
-  function render(books, analytics, openBookFn) {
+  // Filter before Chart.js/ECharts measure their containers. A missing source
+  // removes its card, its empty grid and the corresponding section link.
+  function showAvailableCharts(books, read, data) {
+    const byId = id => document.getElementById(id);
+    const dated = read.some(b => b.date_read);
+    const rated = read.some(b => b.decimal_rating || b.my_rating);
+    const compared = read.filter(b => (b.decimal_rating || b.my_rating) && (b.average_rating || b.consensus_rating || b.hc_rating));
+    const langs = data.language_comparison?.summary || [];
+    const multi = data.multi_ratings || {};
+    const anti = data.anti_library || {};
+    const available = {
+      "monthly-timeline": data.monthly_timeline?.years?.length,
+      "ec-gantt": data.gantt_reads?.length,
+      "ch-years": dated,
+      "ch-ratings": rated,
+      "ec-length-rating": read.some(b => b.pages && (b.decimal_rating || b.my_rating)),
+      "ch-genres": read.some(b => b.primary_genre),
+      "ch-platforms": new Set(read.map(b => b.platform).filter(Boolean)).size > 1,
+      "ch-length-buckets": read.some(b => b.pages),
+      "ch-months": dated,
+      "ec-contrarian": compared.length,
+      "contrarian-highlights": compared.some(b => (b.decimal_rating || b.my_rating) !== (b.average_rating || b.consensus_rating || b.hc_rating)),
+      "ec-circadian": data.circadian?.timestamped_highlights,
+      "ch-progress-deciles": data.progress_deciles?.some(Boolean),
+      "ch-colors": Object.keys(data.colors?.counts || {}).length,
+      "ch-speed": data.reading_speed?.measured_books,
+      "ch-density": books.some(b => b.highlight_count >= 3 && b.highlight_density > 0),
+      "ch-decades": read.some(b => b.original_pub_year),
+      "ch-countries": read.some(b => b.author_country),
+      "author-diversity-box": read.length,
+      "ch-languages": langs.length > 1,
+      "ec-constellation": data.constellation?.some(item => item.genre !== "Otros"),
+      "ch-tbr-vs-read": anti.count && read.length && books.some(b => b.primary_genre),
+      "tbr-oldest-grid": anti.oldest_waiting?.length,
+      "ch-multi-ratings": Object.entries(multi.counts || {}).filter(([k, v]) => k !== "me" && v).length > 1,
+      "ch-hc-moods": multi.moods?.length,
+      "hc-gr-divergences": multi.hc_vs_gr_divergences?.length,
+      "lang-comparison-table": langs.length > 1,
+      "ch-lang-years": langs.length > 1 && dated,
+      "ch-lang-metrics": langs.filter(l => l.count >= 2 && l.avg_rating).length > 1,
+      "ch-lang-genres": langs.length > 1 && read.some(b => b.primary_genre),
+    };
+    for (const [id, visible] of Object.entries(available)) {
+      byId(id)?.closest(".chart-card")?.classList.toggle("hidden", !visible);
+    }
+    const root = byId("view-analytics");
+    root.querySelectorAll(".charts-grid").forEach(grid => {
+      const n = grid.querySelectorAll(".chart-card:not(.hidden)").length;
+      grid.classList.toggle("hidden", !n);
+      grid.classList.toggle("single-chart", n === 1);
+      grid.classList.toggle("two-charts", n === 2 && grid.classList.contains("three-col"));
+    });
+    let groups = 0;
+    for (const heading of root.querySelectorAll(".an-section-title")) {
+      let visible = false;
+      for (let el = heading.nextElementSibling; el && !el.matches("h2"); el = el.nextElementSibling) {
+        if (el.matches(".chart-card:not(.hidden),.charts-grid:not(.hidden)")) visible = true;
+      }
+      if (visible) groups++;
+      heading.classList.toggle("hidden", !visible);
+      root.querySelector(`a[href="#${heading.id}"]`)?.classList.toggle("hidden", !visible);
+    }
+    root.querySelector(".analytics-anchors").classList.toggle("hidden", groups < 2);
+    byId("analytics-empty").classList.toggle("hidden", groups > 0);
+    return groups > 0;
+  }
+
+  async function render(books, analytics, openBookFn) {
+    const seq = ++renderSeq;
     clearCharts();
+    if ((typeof Chart === "undefined" || typeof echarts === "undefined") && window.ensureChartLibs) {
+      try {
+        await window.ensureChartLibs("both");
+      } catch (_) {}
+      if (seq !== renderSeq) return;
+      const view = document.getElementById("view-analytics");
+      if (!view || !view.classList.contains("active")) return;
+    }
     const T = themeTokens();
     const isMobile = window.innerWidth <= 640;
     const shortLbl = (s, max) => {
@@ -96,8 +185,10 @@ window.LibraryAnalytics = (function () {
     const scopeEl = document.getElementById("an-scope-badge");
     if (scopeEl) {
       const totalPages = readBooks.reduce((a, b) => a + (b.pages || 0), 0);
-      scopeEl.textContent = `${readBooks.length} libros leídos, ${totalPages.toLocaleString("es-ES")} páginas`;
+      scopeEl.textContent = readBooks.length ? `${readBooks.length} ${readBooks.length === 1 ? "leído" : "leídos"}` + (totalPages ? ` · ${totalPages.toLocaleString("es-ES")} páginas` : "") : "";
     }
+
+    if (!showAvailableCharts(books, readBooks, analytics)) return;
 
     const tooltipCommon = {
       confine: true,
@@ -122,6 +213,7 @@ window.LibraryAnalytics = (function () {
       byYear[y].pages += (b.pages || 0);
     });
     const years = Object.keys(byYear).sort();
+    const hasPages = years.some(y => byYear[y].pages > 0);
     mkChart("ch-years", {
       type: "bar",
       data: {
@@ -134,9 +226,9 @@ window.LibraryAnalytics = (function () {
             borderRadius: 3,
             yAxisID: "y",
           },
-          {
+          ...(hasPages ? [{
             label: "Páginas",
-            data: years.map(y => byYear[y].pages),
+            data: years.map(y => byYear[y].pages || null),
             type: "line",
             borderColor: T.positive,
             backgroundColor: T.positive,
@@ -144,17 +236,17 @@ window.LibraryAnalytics = (function () {
             pointRadius: 3.5,
             borderWidth: 2,
             yAxisID: "y1",
-          },
+          }] : []),
         ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        plugins: { legend: { labels: { color: T.muted, boxWidth: 10 } } },
+        plugins: { legend: { display: hasPages, labels: { color: T.muted, boxWidth: 10 } } },
         scales: {
           x: { ticks: { color: T.muted }, grid: { display: false } },
-          y: { ticks: { color: T.muted }, grid: { color: T.grid }, title: { display: true, text: "Libros", color: T.muted } },
-          y1: { position: "right", ticks: { color: T.positive }, grid: { drawOnChartArea: false }, title: { display: true, text: "Páginas", color: T.positive } },
+          y: { ticks: { color: T.muted, precision: 0 }, grid: { color: T.grid }, title: { display: true, text: "Libros", color: T.muted } },
+          y1: { display: hasPages, position: "right", ticks: { color: T.positive }, grid: { drawOnChartArea: false }, title: { display: true, text: "Páginas", color: T.positive } },
         },
       },
     });
@@ -192,13 +284,15 @@ window.LibraryAnalytics = (function () {
     });
 
     // 3. Temáticas + nota media por género
-    const genreAgg = {};
+    const genreAgg = Object.create(null);
     readBooks.forEach(b => {
-      const g = b.primary_genre || "Sin clasificar";
+      if (!b.primary_genre) return;
+      const g = b.primary_genre;
       genreAgg[g] = genreAgg[g] || { count: 0, ratingSum: 0, rated: 0, fiction: b.is_fiction };
       genreAgg[g].count += 1;
-      if (b.decimal_rating) {
-        genreAgg[g].ratingSum += b.decimal_rating;
+      const rVal = b.decimal_rating || b.my_rating;
+      if (rVal) {
+        genreAgg[g].ratingSum += rVal;
         genreAgg[g].rated += 1;
       }
     });
@@ -241,9 +335,9 @@ window.LibraryAnalytics = (function () {
 
     // 4. Longitud vs Puntuación (ECharts scatter clickable)
     const lrPoints = readBooks
-      .filter(b => b.pages && b.decimal_rating)
+      .filter(b => b.pages && (b.decimal_rating || b.my_rating))
       .map(b => ({
-        value: [b.pages, b.decimal_rating, b.highlight_count || 0],
+        value: [b.pages, b.decimal_rating || b.my_rating, b.highlight_count || 0],
         name: b.title,
         author: b.author,
         genre: b.primary_genre,
@@ -272,7 +366,7 @@ window.LibraryAnalytics = (function () {
         },
         yAxis: {
           name: "Nota",
-          min: 1.5,
+          min: 0.5,
           max: 5.2,
           axisLabel: { color: T.muted },
           nameTextStyle: { color: T.muted },
@@ -321,7 +415,7 @@ window.LibraryAnalytics = (function () {
       { label: "180–320 p", fn: p => p >= 180 && p < 320 },
       { label: "320–500 p", fn: p => p >= 320 && p < 500 },
       { label: "500–750 p", fn: p => p >= 500 && p < 750 },
-      { label: "> 750 p", fn: p => p >= 750 },
+      { label: "≥ 750 p", fn: p => p >= 750 },
     ];
     mkChart("ch-length-buckets", {
       type: "bar",
@@ -435,7 +529,7 @@ window.LibraryAnalytics = (function () {
         yAxis: {
           name: "Tu nota",
           nameGap: 14,
-          min: 1.5,
+          min: 0.5,
           max: 5.2,
           axisLabel: { color: T.muted },
           nameTextStyle: { color: T.muted },
@@ -460,33 +554,33 @@ window.LibraryAnalytics = (function () {
       p => { if (p.data && p.data.bookId) openBookFn(p.data.bookId); }
     );
 
-    const topPos = [...contrarianBooks].sort((a, b) => b._delta - a._delta).slice(0, 4);
-    const topNeg = [...contrarianBooks].sort((a, b) => a._delta - b._delta).slice(0, 4);
+    const topPos = contrarianBooks.filter(b => b._delta > 0).sort((a, b) => b._delta - a._delta).slice(0, 4);
+    const topNeg = contrarianBooks.filter(b => b._delta < 0).sort((a, b) => a._delta - b._delta).slice(0, 4);
     const chEl = document.getElementById("contrarian-highlights");
     if (chEl) {
       chEl.innerHTML = contrarianBooks.length ? `
-        <div class="contrarian-group-title is-pos">Valorados por encima de la media</div>
+        ${topPos.length ? '<div class="contrarian-group-title is-pos">Por encima de la media</div>' : ""}
         ${topPos.map(b => `
-          <div class="contrarian-item" data-book="${esc(b.id)}">
+          <div class="contrarian-item" data-book="${esc(b.id)}" tabindex="0" role="button">
             <div><div style="font-weight:500;font-size:13px">${esc(b.title)}</div><div class="muted" style="font-size:11.5px">${esc(b.author)} — Tú ${b._mine} vs. ${refShort} ${b._ref}</div></div>
             <span class="delta-pos">+${b._delta.toFixed(2)}</span>
           </div>`).join("")}
-        <div class="contrarian-group-title is-neg" style="margin-top:14px">Valorados por debajo de la media</div>
+        ${topNeg.length ? '<div class="contrarian-group-title is-neg mt-12">Por debajo de la media</div>' : ""}
         ${topNeg.map(b => `
-          <div class="contrarian-item" data-book="${esc(b.id)}">
+          <div class="contrarian-item" data-book="${esc(b.id)}" tabindex="0" role="button">
             <div><div style="font-weight:500;font-size:13px">${esc(b.title)}</div><div class="muted" style="font-size:11.5px">${esc(b.author)} — Tú ${b._mine} vs. ${refShort} ${b._ref}</div></div>
             <span class="delta-neg">${b._delta.toFixed(2)}</span>
           </div>`).join("")}
       ` : `<p class="muted" style="font-size:13px">Sin suficientes libros con nota propia y media externa para comparar.</p>`;
       chEl.querySelectorAll(".contrarian-item").forEach(el => {
-        el.addEventListener("click", () => openBookFn(el.dataset.book));
+        bindCardActivate(el, () => openBookFn(el.dataset.book));
       });
     }
 
     // 9. Actividad por día y hora (ECharts Heatmap 7x24 — escala azul cobalto)
     const circ = analytics.circadian || { matrix: [], timestamped_highlights: 0 };
     const circSub = document.getElementById("circadian-sub");
-    if (circSub) circSub.textContent = `${circ.timestamped_highlights.toLocaleString("es-ES")} subrayados con hora registrada en Kobo`;
+    if (circSub) circSub.textContent = `${circ.timestamped_highlights.toLocaleString("es-ES")} subrayados con hora`;
     const days = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
     const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0") + "h");
     const heatData = [];
@@ -737,7 +831,7 @@ window.LibraryAnalytics = (function () {
     const divBox = document.getElementById("author-diversity-box");
     if (divBox) {
       const gCounts = {};
-      const authCounts = {};
+      const authCounts = Object.create(null);
       readBooks.forEach(b => {
         if (b.author_gender) gCounts[b.author_gender] = (gCounts[b.author_gender] || 0) + 1;
         authCounts[b.author] = (authCounts[b.author] || 0) + 1;
@@ -747,7 +841,7 @@ window.LibraryAnalytics = (function () {
       const maxA = topAuth[0] ? topAuth[0][1] : 1;
       divBox.innerHTML = `
         <div class="diversity-list">
-          <div class="div-group-label">Género de autoría (Wikidata)</div>
+          ${Object.keys(gCounts).length ? '<div class="div-group-label">Autoría</div>' : ""}
           ${Object.entries(gCounts).sort((a, b) => b[1] - a[1]).map(([g, n]) => `
             <div class="div-bar-row">
               <span>${esc(g)}</span>
@@ -768,7 +862,7 @@ window.LibraryAnalytics = (function () {
     // 18. Pendientes vs Leídos por género
     const anti = analytics.anti_library || { count: 0, total_pages: 0, estimated_hours: 0, tbr_genres: {}, read_genres: {}, oldest_waiting: [] };
     const tbrSub = document.getElementById("tbr-summary-sub");
-    if (tbrSub) tbrSub.textContent = `${anti.count} pendientes (${anti.total_pages.toLocaleString("es-ES")} págs. ≈ ${anti.estimated_hours} h a tu ritmo)`;
+    if (tbrSub) tbrSub.textContent = `${anti.count} pendientes` + (anti.total_pages ? ` · ${anti.total_pages.toLocaleString("es-ES")} págs.` : "");
     const allG = Array.from(new Set([...Object.keys(anti.tbr_genres || {}), ...Object.keys(anti.read_genres || {})]));
     const totalRead = readBooks.length || 1;
     const totalTbr = anti.count || 1;
@@ -841,24 +935,21 @@ window.LibraryAnalytics = (function () {
 
     // 20. Pendientes más antiguos
     const tbrCallout = document.getElementById("tbr-hours-callout");
-    if (tbrCallout) {
-      const daysAt1h = Math.round(anti.estimated_hours);
-      tbrCallout.textContent = `Completar tu lista pendiente llevaría aprox. ${anti.estimated_hours} horas (unos ${daysAt1h} días a 1 h/día y ${sp.avg_pages_per_hour} págs./h)`;
-    }
+    if (tbrCallout) tbrCallout.textContent = anti.estimated_hours ? `Unas ${anti.estimated_hours} h a tu ritmo de lectura` : "";
     const tbrGrid = document.getElementById("tbr-oldest-grid");
     if (tbrGrid) {
       tbrGrid.innerHTML = (anti.oldest_waiting || []).map(b => `
-        <div class="tbr-mini" data-book="${esc(b.id)}" tabindex="0">
+        <div class="tbr-mini" data-book="${esc(b.id)}" tabindex="0" role="button">
           <div class="tbr-mini-title">${esc(b.title)}</div>
           <div class="muted text-xs">${esc(b.author)}</div>
           <div class="tbr-mini-meta">
             <span>Desde ${esc(b.date_added)}</span>
-            <span>${b.pages || "?"} págs.</span>
+            ${b.pages ? `<span>${b.pages} págs.</span>` : ""}
           </div>
         </div>
       `).join("");
       tbrGrid.querySelectorAll(".tbr-mini").forEach(el => {
-        el.addEventListener("click", () => openBookFn(el.dataset.book));
+        bindCardActivate(el, () => openBookFn(el.dataset.book));
       });
     }
 
@@ -875,6 +966,9 @@ window.LibraryAnalytics = (function () {
     if (mrSub) {
       mrSub.textContent = "Cobertura en leídos: " + mrLabels.map(x => `${x.label}: ${mr.counts[x.k]}`).join(", ");
     }
+    const mrVals = mrLabels.map(x => mr.averages[x.k] || 0).filter(v => v > 0);
+    const mrMin = mrVals.length ? Math.max(0, Math.floor((Math.min(...mrVals) - 0.4) * 2) / 2) : 0;
+    const mrMax = mrVals.length ? Math.min(5, Math.ceil((Math.max(...mrVals) + 0.3) * 2) / 2) : 5;
     mkChart("ch-multi-ratings", {
       type: "bar",
       data: {
@@ -892,7 +986,7 @@ window.LibraryAnalytics = (function () {
         plugins: { legend: { display: false } },
         scales: {
           x: { ticks: { color: T.muted }, grid: { display: false } },
-          y: { min: 3.0, max: 4.6, ticks: { color: T.muted }, grid: { color: T.grid } },
+          y: { min: mrMin, max: Math.max(mrMin + 0.5, mrMax), ticks: { color: T.muted }, grid: { color: T.grid } },
         },
       },
     });
@@ -935,7 +1029,7 @@ window.LibraryAnalytics = (function () {
     if (divEl) {
       const divs = mr.hc_vs_gr_divergences || [];
       divEl.innerHTML = divs.length ? divs.map(d => `
-        <div class="tbr-mini" data-book="${esc(d.id)}" tabindex="0">
+        <div class="tbr-mini" data-book="${esc(d.id)}" tabindex="0" role="button">
           <div class="tbr-mini-title">${esc(d.title)}</div>
           <div class="muted text-xs">${esc(d.author)}</div>
           <div class="tbr-mini-meta">
@@ -947,7 +1041,7 @@ window.LibraryAnalytics = (function () {
         </div>
       `).join("") : `<span class="muted">Sin suficientes libros con 15 o más votos en Hardcover para comparar</span>`;
       divEl.querySelectorAll(".tbr-mini").forEach(el => {
-        el.addEventListener("click", () => openBookFn(el.dataset.book));
+        bindCardActivate(el, () => openBookFn(el.dataset.book));
       });
     }
 
@@ -959,6 +1053,8 @@ window.LibraryAnalytics = (function () {
     const lcTable = document.getElementById("lang-comparison-table");
     if (lcTable) {
       const rows = lc.summary || [];
+      const speed = rows.some(r => r.pph_books);
+      const density = rows.some(r => r.avg_density);
       lcTable.innerHTML = `
         <table class="book-table">
           <thead>
@@ -969,8 +1065,8 @@ window.LibraryAnalytics = (function () {
               <th class="num">Páginas (media)</th>
               <th class="num">Tu nota media</th>
               <th class="num">Δ vs. GR</th>
-              <th class="num">Velocidad Kobo</th>
-              <th class="num">Subray. / 100 p.</th>
+              ${speed ? '<th class="num">Págs./h</th>' : ""}
+              ${density ? '<th class="num">Citas / 100 p.</th>' : ""}
               <th class="num">% No ficción</th>
             </tr>
           </thead>
@@ -987,8 +1083,8 @@ window.LibraryAnalytics = (function () {
                   <td class="num">${(r.total_pages || 0).toLocaleString("es-ES")} (${r.avg_pages || "—"} p.)</td>
                   <td class="num" style="color:var(--accent)"><strong>${r.avg_rating != null ? r.avg_rating : "—"}</strong></td>
                   <td class="num">${dHtml}</td>
-                  <td class="num">${r.avg_pph ? `${r.avg_pph} p/h (${r.pph_books})` : "—"}</td>
-                  <td class="num">${r.avg_density != null ? r.avg_density : "—"}</td>
+                  ${speed ? `<td class="num">${r.avg_pph ? `${r.avg_pph} p/h (${r.pph_books})` : "—"}</td>` : ""}
+                  ${density ? `<td class="num">${r.avg_density != null ? r.avg_density : "—"}</td>` : ""}
                   <td class="num">${r.nonfiction_pct} %</td>
                 </tr>
               `;
@@ -1043,8 +1139,8 @@ window.LibraryAnalytics = (function () {
             borderRadius: 3,
             yAxisID: "y",
           },
-          {
-            label: "Velocidad Kobo (págs./h)",
+          ...(sumRows.some(r => r.avg_pph) ? [{
+            label: "Págs./h",
             data: sumRows.map(r => r.avg_pph || 0),
             type: "line",
             borderColor: T.secondary,
@@ -1052,7 +1148,7 @@ window.LibraryAnalytics = (function () {
             pointRadius: 5,
             tension: 0.2,
             yAxisID: "y1",
-          },
+          }] : []),
         ],
       },
       options: {
@@ -1061,8 +1157,8 @@ window.LibraryAnalytics = (function () {
         plugins: { legend: { labels: { color: T.muted } } },
         scales: {
           x: { ticks: { color: T.muted }, grid: { display: false } },
-          y: { min: 3.0, max: 5.0, ticks: { color: T.muted }, grid: { color: T.grid }, title: { display: true, text: "Nota", color: T.muted } },
-          y1: { position: "right", min: 0, ticks: { color: T.secondary }, grid: { drawOnChartArea: false }, title: { display: true, text: "Págs./h", color: T.secondary } },
+          y: { min: 0, max: 5.0, ticks: { color: T.muted }, grid: { color: T.grid }, title: { display: true, text: "Nota", color: T.muted } },
+          y1: { display: sumRows.some(r => r.avg_pph), position: "right", min: 0, ticks: { color: T.secondary }, grid: { drawOnChartArea: false }, title: { display: true, text: "Págs./h", color: T.secondary } },
         },
       },
     });

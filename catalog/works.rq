@@ -1,0 +1,13 @@
+SELECT ?book ?work ?title ?author ?date ?genre ?isbn ?gr ?orig WHERE {
+ hint:Query hint:optimizer "None" .
+ ?book wdt:P31 wd:Q7725634 .
+ ?book wdt:P577 ?date .
+ FILTER (YEAR(?date)>=2015)
+ ?book rdfs:label ?title . FILTER(LANG(?title)="es")
+ ?book wdt:P50 ?writer . ?writer rdfs:label ?author . FILTER (lang(?author)="es")
+ OPTIONAL { ?book wdt:P136 ?g. ?g rdfs:label ?genre. FILTER(lang(?genre)="es") }
+ OPTIONAL { ?book wdt:P8383 ?work }
+ OPTIONAL { ?book wdt:P212 ?isbn }
+ OPTIONAL { ?book wdt:P2969 ?gr }
+ OPTIONAL { ?book rdfs:label ?orig. FILTER(lang(?orig)="en") }
+}

@@ -5,13 +5,14 @@ import secrets
 import shutil
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 from auth import hash_password, verify_password
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,30}[a-z0-9]$")
-MIN_PASSWORD_LEN = 6
+MIN_PASSWORD_LEN = 10
 MAX_PASSWORD_LEN = 256
 
 LIBRARY_SCHEMA_SQL = """
@@ -119,7 +120,10 @@ CREATE INDEX IF NOT EXISTS idx_books_date_read ON books(date_read);
 CREATE INDEX IF NOT EXISTS idx_hl_book ON highlights(book_id);
 CREATE INDEX IF NOT EXISTS idx_hl_color ON highlights(color);
 CREATE INDEX IF NOT EXISTS idx_hl_source ON highlights(source);
+CREATE INDEX IF NOT EXISTS idx_hl_fav_created ON highlights(is_favorite DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hl_reviewed ON highlights(last_reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_prog_book ON progress_updates(book_id);
+CREATE INDEX IF NOT EXISTS idx_prog_created ON progress_updates(created_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS highlights_fts USING fts5(
     highlight_id UNINDEXED,
@@ -138,7 +142,7 @@ def _now_utc_iso() -> str:
 
 
 def normalize_username(raw: str) -> str:
-    return (raw or "").strip().lower()
+    return raw.strip().lower() if isinstance(raw, str) else ""
 
 
 def validate_username(raw: str) -> Tuple[str, Optional[str]]:
@@ -263,6 +267,7 @@ class UserStore:
         self.users_data_dir = users_data_dir or os.path.join(data_dir, "users")
         self._lock = threading.Lock()
         self._initialized = False
+        self._summary_cache = {"sig": None, "data": None}
 
     def configure(self, db_path: str, data_dir: str, users_data_dir: Optional[str] = None):
         with self._lock:
@@ -270,6 +275,58 @@ class UserStore:
             self.data_dir = data_dir
             self.users_data_dir = users_data_dir or os.path.join(data_dir, "users")
             self._initialized = False
+            self._summary_cache = {"sig": None, "data": None}
+
+    def _db_sig(self):
+        try:
+            st = os.stat(self.db_path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def get_auth_summary(self) -> Dict:
+        sig = self._db_sig()
+        if sig is None:
+            return {"count_users": 0, "has_users": False, "has_admin": False, "public_libraries": []}
+        with self._lock:
+            if self._summary_cache["sig"] == sig and self._summary_cache["data"] is not None:
+                return self._summary_cache["data"]
+        conn = self._connect(create_if_missing=False)
+        if conn is None:
+            return {"count_users": 0, "has_users": False, "has_admin": False, "public_libraries": []}
+        try:
+            count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            has_adm = (
+                conn.execute("SELECT 1 FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1").fetchone()
+                is not None
+            )
+            pub_rows = conn.execute("""
+                SELECT id, username, display_name, is_primary FROM users
+                WHERE is_active = 1 AND library_public = 1
+                ORDER BY is_primary DESC, display_name COLLATE NOCASE ASC
+            """).fetchall()
+            pub_libs = [
+                {
+                    "id": r["id"],
+                    "username": r["username"],
+                    "display_name": r["display_name"] or r["username"],
+                    "is_primary": bool(r["is_primary"]),
+                }
+                for r in pub_rows
+            ]
+            data = {
+                "count_users": count,
+                "has_users": count > 0,
+                "has_admin": has_adm,
+                "public_libraries": pub_libs,
+            }
+        except Exception:
+            return {"count_users": 0, "has_users": False, "has_admin": False, "public_libraries": []}
+        finally:
+            conn.close()
+        with self._lock:
+            self._summary_cache = {"sig": self._db_sig(), "data": data}
+        return data
 
     def _connect(self, create_if_missing: bool = True) -> Optional[sqlite3.Connection]:
         if not create_if_missing and not os.path.isfile(self.db_path):
@@ -326,8 +383,13 @@ class UserStore:
                             value TEXT
                         );
 
-                        CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+                        CREATE TABLE IF NOT EXISTS revoked_sessions (
+                            digest TEXT PRIMARY KEY,
+                            expires_at INTEGER NOT NULL
+                        );
+
                         CREATE INDEX IF NOT EXISTS idx_redemptions_code ON invitation_redemptions(code);
+                        CREATE INDEX IF NOT EXISTS idx_revoked_expires ON revoked_sessions(expires_at);
                     """)
                     conn.commit()
                     self._initialized = True
@@ -341,68 +403,64 @@ class UserStore:
             row = conn.execute("SELECT value FROM store_meta WHERE key = 'session_secret'").fetchone()
             if row and row["value"]:
                 return row["value"]
-            sec = secrets.token_hex(32)
-            conn.execute(
-                "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('session_secret', ?)",
-                (sec,),
-            )
-            conn.commit()
-            return sec
+            return self._insert_session_secret(conn)
         finally:
             conn.close()
 
     def ensure_session_secret(self) -> str:
         conn = self._connect(create_if_missing=True)
         try:
-            row = conn.execute("SELECT value FROM store_meta WHERE key = 'session_secret'").fetchone()
-            if row and row["value"]:
-                return row["value"]
-            sec = secrets.token_hex(32)
-            conn.execute(
-                "INSERT OR REPLACE INTO store_meta (key, value) VALUES ('session_secret', ?)",
-                (sec,),
-            )
-            conn.commit()
-            return sec
+            return self._insert_session_secret(conn)
         finally:
             conn.close()
+
+    @staticmethod
+    def _insert_session_secret(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO store_meta (key, value) VALUES ('session_secret', ?)",
+            (secrets.token_hex(32),),
+        )
+        conn.commit()
+        return conn.execute("SELECT value FROM store_meta WHERE key = 'session_secret'").fetchone()[0]
 
     def count_users(self) -> int:
-        conn = self._connect(create_if_missing=False)
-        if conn is None:
-            return 0
-        try:
-            return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
-        except Exception:
-            return 0
-        finally:
-            conn.close()
+        return self.get_auth_summary()["count_users"]
 
     def has_users(self) -> bool:
-        return self.count_users() > 0
+        return self.get_auth_summary()["has_users"]
 
     def has_admin(self) -> bool:
+        return self.get_auth_summary()["has_admin"]
+
+    def revoke_session(self, digest: str, expires_at: int) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= ?", (int(time.time()),))
+            conn.execute("INSERT OR IGNORE INTO revoked_sessions VALUES (?, ?)", (digest, expires_at))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def is_session_revoked(self, digest: str) -> bool:
         conn = self._connect(create_if_missing=False)
         if conn is None:
             return False
         try:
-            row = conn.execute(
-                "SELECT 1 FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1"
-            ).fetchone()
-            return row is not None
-        except Exception:
-            return False
+            return conn.execute("SELECT 1 FROM revoked_sessions WHERE digest = ?", (digest,)).fetchone() is not None
         finally:
             conn.close()
 
-    def get_user_by_id(self, user_id: str) -> Optional[Dict]:
+    def get_user_by_id(self, user_id: str, *, session_digest: str = "") -> Optional[Dict]:
         if not user_id:
             return None
         conn = self._connect(create_if_missing=False)
         if conn is None:
             return None
         try:
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM users WHERE id = ? AND NOT EXISTS "
+                "(SELECT 1 FROM revoked_sessions WHERE digest = ?)", (user_id, session_digest)
+            ).fetchone()
             return _row_to_user(row)
         finally:
             conn.close()
@@ -431,27 +489,7 @@ class UserStore:
             conn.close()
 
     def list_public_libraries(self) -> List[Dict]:
-        conn = self._connect(create_if_missing=False)
-        if conn is None:
-            return []
-        try:
-            rows = conn.execute("""
-                SELECT * FROM users
-                WHERE is_active = 1 AND library_public = 1
-                ORDER BY is_primary DESC, display_name COLLATE NOCASE ASC
-            """).fetchall()
-            out = []
-            for r in rows:
-                u = _row_to_user(r)
-                out.append({
-                    "id": u["id"],
-                    "username": u["username"],
-                    "display_name": u["display_name"],
-                    "is_primary": u["is_primary"],
-                })
-            return out
-        finally:
-            conn.close()
+        return list(self.get_auth_summary()["public_libraries"])
 
     def list_users(self, include_stats: bool = True) -> List[Dict]:
         conn = self._connect(create_if_missing=False)
@@ -467,11 +505,11 @@ class UserStore:
             conn.close()
         if include_stats:
             for u in users:
-                st = self.resolve_storage(u)
+                st = self.resolve_storage(u, create_if_missing=False)
                 u["stats"] = get_library_stats(st["db_path"])
         return users
 
-    def resolve_storage(self, user: Optional[Dict]) -> Dict:
+    def resolve_storage(self, user: Optional[Dict], *, create_if_missing: bool = True) -> Dict:
         if user is None or user.get("is_primary"):
             return {
                 "db_path": os.path.join(self.data_dir, "library.db"),
@@ -484,7 +522,7 @@ class UserStore:
         uid = user["id"]
         udir = os.path.join(self.users_data_dir, uid)
         db_path = os.path.join(udir, "library.db")
-        if not os.path.isfile(db_path):
+        if create_if_missing and not os.path.isfile(db_path):
             init_empty_library_db(db_path, owner_label=user.get("display_name") or user.get("username") or "")
         return {
             "db_path": db_path,
@@ -515,8 +553,22 @@ class UserStore:
             return None, "Rol inválido"
         dname = (display_name or "").strip()[:80] or uname
         uid = f"usr_{secrets.token_hex(8)}"
-        pw_hash = hash_password(password)
         now = _now_utc_iso()
+
+        # Pre-check cheap constraints before expensive PBKDF2 hashing
+        conn_check = self._connect(create_if_missing=False)
+        if conn_check is not None:
+            try:
+                if conn_check.execute("SELECT 1 FROM users WHERE username = ?", (uname,)).fetchone():
+                    return None, "Ese nombre de usuario ya existe"
+                if is_primary and conn_check.execute(
+                    "SELECT 1 FROM users WHERE is_primary = 1 OR (role = 'admin' AND is_active = 1)"
+                ).fetchone():
+                    return None, "Ya existe una cuenta de administrador configurada"
+            finally:
+                conn_check.close()
+
+        pw_hash = hash_password(password)
 
         conn = self._connect(create_if_missing=True)
         try:
@@ -526,9 +578,10 @@ class UserStore:
                 conn.rollback()
                 return None, "Ese nombre de usuario ya existe"
             if is_primary:
-                has_prim = conn.execute("SELECT 1 FROM users WHERE is_primary = 1").fetchone()
-                if has_prim:
-                    is_primary = False
+                # The check and the grant must be in the same transaction.
+                if conn.execute("SELECT 1 FROM users WHERE is_primary = 1 OR (role = 'admin' AND is_active = 1)").fetchone():
+                    conn.rollback()
+                    return None, "Ya existe una cuenta de administrador configurada"
             conn.execute(
                 """
                 INSERT INTO users (
@@ -560,7 +613,7 @@ class UserStore:
         username: str,
         password: str,
         display_name: str = "",
-        library_public: bool = True,
+        library_public: bool = False,
     ) -> Tuple[Optional[Dict], Optional[str]]:
         if self.has_admin():
             return None, "Ya existe una cuenta de administrador configurada"
@@ -893,8 +946,29 @@ class UserStore:
             return None, perr
         dname = (display_name or "").strip()[:80] or uname
         uid = f"usr_{secrets.token_hex(8)}"
-        pw_hash = hash_password(password)
         now = _now_utc_iso()
+
+        conn = self._connect(create_if_missing=False)
+        if conn is None:
+            return None, "Invitación no válida"
+        # Pre-validate invitation and username before expensive PBKDF2 hashing
+        try:
+            inv_pre = conn.execute("SELECT * FROM invitations WHERE code = ?", (clean_code,)).fetchone()
+            if not inv_pre:
+                return None, "Invitación no válida"
+            inv_pre_d = _row_to_invite(inv_pre)
+            if inv_pre_d["status"] == "revoked":
+                return None, "Esta invitación ha sido revocada"
+            if inv_pre_d["status"] == "expired":
+                return None, "Esta invitación ha caducado"
+            if inv_pre_d["status"] == "exhausted":
+                return None, "Esta invitación ya alcanzó su límite de usos"
+            if conn.execute("SELECT 1 FROM users WHERE username = ?", (uname,)).fetchone():
+                return None, "Ese nombre de usuario ya está registrado"
+        finally:
+            conn.close()
+
+        pw_hash = hash_password(password)
 
         conn = self._connect(create_if_missing=False)
         if conn is None:

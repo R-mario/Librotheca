@@ -1,10 +1,10 @@
 import json
 import os
 import sqlite3
-import subprocess
+from http_fixture import TestServer, session, setup_owner
 import sys
-import time
 import urllib.request
+from pathlib import Path
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "pipeline"))
@@ -84,58 +84,46 @@ def check_database_and_vault():
 
 def check_api_endpoints():
     print("3. Verificando servidor HTTP y endpoints REST ...")
-    import tempfile
-    port = 8769
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-        json.dump({}, tf)
-        temp_sec = tf.name
-    env = os.environ.copy()
-    env["BIBLIOTECA_SECRETS_PATH"] = temp_sec
-    proc = subprocess.Popen(
-        [sys.executable, os.path.join(PROJECT_ROOT, "app", "server.py"), "--port", str(port), "--no-browser"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    try:
-        base = f"http://127.0.0.1:{port}"
-        # Wait for startup
-        for _ in range(25):
-            try:
-                with urllib.request.urlopen(base + "/api/library", timeout=2) as r:
-                    if r.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.25)
-
+    with TestServer(copy_db=True) as server:
+        base = server.base
+        opener = session()
+        setup_owner(opener, base)
         # GET /
-        with urllib.request.urlopen(base + "/") as r:
+        with opener.open(base + "/") as r:
             assert r.status == 200
             html = r.read().decode("utf-8")
             assert "Librotheca" in html
 
         # GET /api/library
-        lib = json.loads(urllib.request.urlopen(base + "/api/library").read().decode("utf-8"))
+        lib = json.loads(opener.open(base + "/api/library").read().decode("utf-8"))
         assert len(lib["books"]) >= 1
 
         # GET /assets/covers/<cover>
         any_cover = next((b["cover_path"] for b in lib["books"] if b.get("cover_path")), None)
         if any_cover:
+            # The sandbox owns its own cover directory, including for the owner.
+            source = (Path(PROJECT_ROOT) / any_cover).resolve()
+            assert source.is_relative_to(Path(PROJECT_ROOT) / "assets" / "covers")
+            expected = source.read_bytes()
+            copy = server.path / source.relative_to(PROJECT_ROOT)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(expected)
             cover_url = base + "/" + "/".join(urllib.parse.quote(seg) for seg in any_cover.split("/"))
-            with urllib.request.urlopen(cover_url) as r:
-                assert r.status == 200 and len(r.read()) > 1000, f"Fallo al servir portada {any_cover}"
+            with opener.open(cover_url) as r:
+                assert r.status == 200 and len(expected) > 1000 and r.read() == expected
+                assert "no-store" in r.headers.get("Cache-Control", "")
 
         # GET /api/books/<id>
         sample_book = next((b for b in lib["books"] if b["highlight_count"] > 0), lib["books"][0])
-        detail = json.loads(urllib.request.urlopen(base + "/api/books/" + urllib.parse.quote(sample_book["id"])).read().decode("utf-8"))
+        detail = json.loads(opener.open(base + "/api/books/" + urllib.parse.quote(sample_book["id"])).read().decode("utf-8"))
         assert len(detail["highlights"]) == sample_book["highlight_count"]
 
         # GET /api/highlights
-        qres = json.loads(urllib.request.urlopen(base + "/api/highlights?limit=5").read().decode("utf-8"))
+        qres = json.loads(opener.open(base + "/api/highlights?limit=5").read().decode("utf-8"))
         assert qres["total"] >= 1
 
         # GET /api/progress
-        pres = json.loads(urllib.request.urlopen(base + "/api/progress?has_note=1").read().decode("utf-8"))
+        pres = json.loads(opener.open(base + "/api/progress?has_note=1").read().decode("utf-8"))
         assert "total" in pres
 
         # Verify analytics blocks & endpoints (Wrapped, Calendar, Gantt, Series, Related, Hardcover Diff, Anki)
@@ -145,15 +133,15 @@ def check_api_endpoints():
         assert "monthly_timeline" in lib["analytics"]
         assert "gantt_reads" in lib["analytics"]
 
-        hcdiff = json.loads(urllib.request.urlopen(base + "/api/hardcover/diff").read().decode("utf-8"))
+        hcdiff = json.loads(opener.open(base + "/api/hardcover/diff").read().decode("utf-8"))
         assert "items" in hcdiff
 
-        rev5 = json.loads(urllib.request.urlopen(base + "/api/highlights?review_mode=1").read().decode("utf-8"))
+        rev5 = json.loads(opener.open(base + "/api/highlights?review_mode=1").read().decode("utf-8"))
         if rev5["items"]:
-            rel = json.loads(urllib.request.urlopen(base + "/api/highlights/" + urllib.parse.quote(rev5["items"][0]["id"]) + "/related").read().decode("utf-8"))
+            rel = json.loads(opener.open(base + "/api/highlights/" + urllib.parse.quote(rev5["items"][0]["id"]) + "/related").read().decode("utf-8"))
             assert "items" in rel
 
-        anki_tsv = urllib.request.urlopen(base + "/api/highlights?has_note=1&format=anki").read().decode("utf-8")
+        anki_tsv = opener.open(base + "/api/highlights?has_note=1&format=anki").read().decode("utf-8")
         if anki_tsv.strip():
             assert "\t" in anki_tsv and "milibroteca" in anki_tsv
 
@@ -170,24 +158,16 @@ def check_api_endpoints():
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        created = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
+        created = json.loads(opener.open(req).read().decode("utf-8"))
         assert created["source"] == "manual"
         del_req = urllib.request.Request(
             base + "/api/highlights/" + urllib.parse.quote(created["id"]),
             method="DELETE",
         )
-        deleted = json.loads(urllib.request.urlopen(del_req).read().decode("utf-8"))
+        deleted = json.loads(opener.open(del_req).read().decode("utf-8"))
         assert deleted["deleted"] == created["id"]
 
         print(f"   OK: Todos los endpoints REST (GET /, /api/library, /api/books, /api/highlights, POST/DELETE manual) pasaron.")
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
-        if os.path.exists(temp_sec):
-            os.unlink(temp_sec)
 
 
 if __name__ == "__main__":

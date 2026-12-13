@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import threading
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from typing import Dict, List
@@ -40,9 +41,26 @@ DEFAULT_SERIES_ALIASES = {
 }
 
 
+_SERIES_CONFIG_LOCK = threading.Lock()
+_SERIES_ALIASES_CACHE = {"sig": None, "data": None}
+_SERIES_IGNORE_CACHE = {"sig": None, "data": None}
+
+
+def _file_sig(path: str):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def load_series_aliases() -> Dict[str, str]:
+    sig = _file_sig(_SERIES_ALIASES_PATH)
+    with _SERIES_CONFIG_LOCK:
+        if _SERIES_ALIASES_CACHE["sig"] == sig and _SERIES_ALIASES_CACHE["data"] is not None:
+            return _SERIES_ALIASES_CACHE["data"]
     aliases = dict(DEFAULT_SERIES_ALIASES)
-    if os.path.isfile(_SERIES_ALIASES_PATH):
+    if sig is not None:
         try:
             with open(_SERIES_ALIASES_PATH, "r", encoding="utf-8") as f:
                 custom = json.load(f)
@@ -50,6 +68,9 @@ def load_series_aliases() -> Dict[str, str]:
                 aliases.update({str(k).lower(): str(v) for k, v in custom.items() if k and v})
         except Exception:
             pass
+    with _SERIES_CONFIG_LOCK:
+        _SERIES_ALIASES_CACHE["sig"] = sig
+        _SERIES_ALIASES_CACHE["data"] = aliases
     return aliases
 
 
@@ -70,31 +91,44 @@ STOPWORDS = {
 }
 
 
+def _day(value):
+    """Only real calendar dates count. The import date is not a completion date."""
+    try:
+        return date.fromisoformat((value or "")[:10]).isoformat()
+    except (ValueError, TypeError):
+        return ""
+
+
+def _rating(book):
+    rating = book.get("decimal_rating") or book.get("my_rating")
+    return rating if rating and 0 < rating <= 5 else None
+
+
 def compute_activity_calendar(books: List[Dict], highlights: List[Dict], progress_updates: List[Dict]) -> Dict:
     """Build daily activity map grouped by year for GitHub-style 365-day contribution heatmap."""
     daily = defaultdict(lambda: {"highlights": 0, "progress": 0, "finished": 0, "total": 0})
 
     for h in highlights:
-        d = (h.get("created_at") or "")[:10]
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        d = _day(h.get("created_at"))
+        if d:
             daily[d]["highlights"] += 1
             daily[d]["total"] += 1
 
     for p in progress_updates:
-        d = (p.get("created_at") or "")[:10]
-        if re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        d = _day(p.get("created_at"))
+        if d:
             daily[d]["progress"] += 1
             daily[d]["total"] += 2
 
     for b in books:
         if b.get("shelf") == "read":
-            d = (b.get("date_read") or "")[:10]
-            if re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+            d = _day(b.get("date_read"))
+            if d:
                 daily[d]["finished"] += 1
                 daily[d]["total"] += 5
 
     by_year: Dict[str, Dict] = {}
-    years = sorted({d[:4] for d in daily.keys() if d[:4] >= "2020"}, reverse=True)
+    years = sorted({d[:4] for d in daily.keys()}, reverse=True)
 
     for yr in years:
         days_in_yr = {d: v for d, v in daily.items() if d.startswith(yr + "-")}
@@ -135,7 +169,7 @@ def compute_monthly_timeline(books: List[Dict]) -> Dict:
     for b in books:
         if b.get("shelf") != "read":
             continue
-        dr = (b.get("date_read") or "").strip()
+        dr = _day(b.get("date_read"))
         m = re.match(r"^(\d{4})-(\d{2})", dr)
         if not m:
             continue
@@ -150,7 +184,7 @@ def compute_monthly_timeline(books: List[Dict]) -> Dict:
             "cover_path": b.get("cover_path"),
             "date_read": dr[:10],
             "pages": b.get("pages") or 0,
-            "decimal_rating": b.get("decimal_rating"),
+            "decimal_rating": _rating(b),
             "my_rating": b.get("my_rating"),
             "primary_genre": b.get("primary_genre"),
             "platform": b.get("platform"),
@@ -204,78 +238,78 @@ def compute_monthly_timeline(books: List[Dict]) -> Dict:
 
 
 def compute_wrapped(books: List[Dict], highlights: List[Dict]) -> Dict:
-    """Year-in-Review ('Wrapped') summary per reading year."""
-    read_books = [b for b in books if b.get("shelf") == "read"]
-    by_yr_books = defaultdict(list)
-    for b in read_books:
-        yr = (b.get("date_read") or "")[:4]
-        if yr.isdigit():
-            by_yr_books[yr].append(b)
+    """Summarise dated finishes. Send IDs, never personal text, for review selection."""
+    groups = defaultdict(list)
+    undated = 0
+    for book in books:
+        if book.get("shelf") != "read":
+            continue
+        day = _day(book.get("date_read"))
+        if day:
+            groups[day[:4]].append((day, book))
+        else:
+            undated += 1
+    highlights_by_year = Counter(_day(h.get("created_at"))[:4] for h in highlights)
 
-    hl_by_yr = Counter()
-    for h in highlights:
-        yr = (h.get("created_at") or "")[:4]
-        if yr.isdigit():
-            hl_by_yr[yr] += 1
-
-    years = sorted(by_yr_books.keys(), reverse=True)
-    result = {}
-
-    def _slim(b):
-        return {
-            "id": b["id"],
-            "title": b["title"],
-            "author": b["author"],
-            "cover_path": b.get("cover_path"),
-            "decimal_rating": b.get("decimal_rating"),
-            "average_rating": b.get("average_rating"),
-            "pages": b.get("pages"),
-            "primary_genre": b.get("primary_genre"),
-            "highlight_count": b.get("highlight_count") or 0,
-            "date_read": b.get("date_read"),
+    def slim(book):
+        if not book:
+            return None
+        return {key: book.get(key) for key in ("id", "title", "author", "cover_path", "pages", "date_read",
+                                                "primary_genre", "average_rating", "highlight_count")} | {
+            "decimal_rating": _rating(book),
         }
 
+    result = {}
+    years = sorted(groups, reverse=True)
     for yr in years:
-        blist = by_yr_books[yr]
-        prev_yr = str(int(yr) - 1)
-        prev_cnt = len(by_yr_books.get(prev_yr, []))
-        rated = [b for b in blist if b.get("decimal_rating")]
-        avg_r = round(sum(b["decimal_rating"] for b in rated) / len(rated), 2) if rated else None
-        total_pages = sum(b.get("pages") or 0 for b in blist)
-        total_hours = round(sum(b.get("reading_seconds") or 0 for b in blist) / 3600.0, 1)
-        genres = Counter(b.get("primary_genre") or "Sin género" for b in blist)
-        moods = Counter(m for b in blist for m in (b.get("hc_moods") or []))
-        langs = Counter(b.get("language") or "es" for b in blist)
-
-        top_books = sorted(rated, key=lambda b: (b["decimal_rating"], b.get("rating_delta") or 0, b.get("highlight_count") or 0), reverse=True)[:5]
-        low_books = sorted(rated, key=lambda b: (b["decimal_rating"], b.get("rating_delta") or 0))[:2]
-        with_pages = [b for b in blist if b.get("pages")]
-        longest = max(with_pages, key=lambda b: b["pages"]) if with_pages else None
-        shortest = min(with_pages, key=lambda b: b["pages"]) if with_pages else None
-        most_hl = max(blist, key=lambda b: b.get("highlight_count") or 0) if blist else None
-        if most_hl and (most_hl.get("highlight_count") or 0) == 0:
-            most_hl = None
-
+        finished_pairs = sorted(groups[yr], key=lambda pair: (pair[0], pair[1]["id"]))
+        finished = [b for _, b in finished_pairs]
+        rated = [b for b in finished if _rating(b)]
+        paged = [b for b in finished if b.get("pages") and b["pages"] > 0]
+        pages = sum(b["pages"] for b in paged)
+        genres = Counter(b["primary_genre"] for b in finished if b.get("primary_genre"))
+        authors = Counter(b["author"] for b in finished if b.get("author"))
+        moods = Counter(m for b in finished for m in (b.get("hc_moods") or []))
+        languages = Counter(b["language"] for b in finished if b.get("language"))
+        months = [0] * 12
+        for day_str, _book in finished_pairs:
+            months[int(day_str[5:7]) - 1] += 1
+        ranked_pairs = sorted(finished_pairs, key=lambda pair: (
+            _rating(pair[1]) or 0, bool((pair[1].get("my_review") or "").strip()),
+            pair[1].get("highlight_count") or 0, pair[0]
+        ), reverse=True)
+        ranked = [b for _, b in ranked_pairs]
+        reviews = [b["id"] for b in ranked if (b.get("my_review") or "").strip()]
+        highlighted = max(finished, key=lambda b: b.get("highlight_count") or 0)
         result[yr] = {
             "year": yr,
-            "books_count": len(blist),
-            "prev_year_count": prev_cnt,
-            "total_pages": total_pages,
-            "avg_pages": round(total_pages / len(blist)) if blist else 0,
-            "avg_rating": avg_r,
-            "kobo_hours": total_hours,
-            "highlights_created": hl_by_yr.get(yr, 0),
+            "books_count": len(finished),
+            "prev_year_count": len(groups.get(str(int(yr) - 1), [])),
+            "total_pages": pages,
+            "books_with_pages": len(paged),
+            "avg_pages": round(pages / len(paged)) if paged else None,
+            "rated_count": len(rated),
+            "avg_rating": round(sum(_rating(b) for b in rated) / len(rated), 2) if rated else None,
+            "kobo_hours": round(sum(b.get("reading_seconds") or 0 for b in finished) / 3600, 1),
+            "highlights_created": highlights_by_year[yr],
+            "authors_count": len(authors),
+            "top_authors": [{"name": a, "count": n} for a, n in authors.most_common(3) if n > 1],
             "top_genre": genres.most_common(1)[0][0] if genres else None,
+            "genres": dict(genres.most_common()),
             "top_mood": moods.most_common(1)[0][0] if moods else None,
-            "languages": dict(langs),
-            "top_books": [_slim(b) for b in top_books],
-            "lowest_books": [_slim(b) for b in low_books if b["decimal_rating"] <= 3.0],
-            "longest_book": _slim(longest) if longest else None,
-            "shortest_book": _slim(shortest) if shortest else None,
-            "most_highlighted": _slim(most_hl) if most_hl else None,
+            "languages": dict(languages),
+            "months": months,
+            "active_months": sum(bool(n) for n in months),
+            "review_ids": reviews,
+            "finished_ids": [b["id"] for b in finished],
+            "top_books": [slim(b) for b in ranked[:5] if _rating(b)],
+            "latest_ids": [b["id"] for b in finished[-5:][::-1]],
+            "lowest_books": [slim(b) for b in ranked[::-1] if _rating(b) and _rating(b) <= 3][:2],
+            "longest_book": slim(max(paged, key=lambda b: b["pages"], default=None)),
+            "shortest_book": slim(min(paged, key=lambda b: b["pages"], default=None)),
+            "most_highlighted": slim(highlighted) if highlighted.get("highlight_count") else None,
         }
-
-    return {"years": years, "by_year": result}
+    return {"years": years, "by_year": result, "undated": undated}
 
 
 def compute_gantt_reads(books: List[Dict]) -> List[Dict]:
@@ -306,7 +340,7 @@ def compute_gantt_reads(books: List[Dict]) -> List[Dict]:
             "duration_days": dur,
             "platform": b.get("platform") or "Físico",
             "primary_genre": b.get("primary_genre"),
-            "decimal_rating": b.get("decimal_rating"),
+            "decimal_rating": _rating(b),
             "pages": b.get("pages"),
         })
     items.sort(key=lambda x: x["end"], reverse=True)
@@ -314,14 +348,22 @@ def compute_gantt_reads(books: List[Dict]) -> List[Dict]:
 
 
 def _load_series_ignore() -> set:
+    sig = _file_sig(_SERIES_IGNORE_PATH)
+    with _SERIES_CONFIG_LOCK:
+        if _SERIES_IGNORE_CACHE["sig"] == sig and _SERIES_IGNORE_CACHE["data"] is not None:
+            return _SERIES_IGNORE_CACHE["data"]
     raw = []
-    if os.path.isfile(_SERIES_IGNORE_PATH):
+    if sig is not None:
         try:
             with open(_SERIES_IGNORE_PATH, "r", encoding="utf-8") as f:
                 raw = json.load(f) or []
         except Exception:
             raw = []
-    return {" ".join(re.sub(r"[^a-záéíóúüñ0-9\s]", " ", str(x).lower()).split()) for x in raw if x}
+    data = {" ".join(re.sub(r"[^a-záéíóúüñ0-9\s]", " ", str(x).lower()).split()) for x in raw if x}
+    with _SERIES_CONFIG_LOCK:
+        _SERIES_IGNORE_CACHE["sig"] = sig
+        _SERIES_IGNORE_CACHE["data"] = data
+    return data
 
 
 def compute_series(books: List[Dict]) -> List[Dict]:
@@ -350,10 +392,22 @@ def compute_series(books: List[Dict]) -> List[Dict]:
         return series_aliases.get(_norm_key(name)) or series_aliases.get(name.lower())
 
     def _title_tag(title: str):
-        m = pat.search(title) or pat_alt.search(title)
+        m = pat.search(title)
+        is_alt = False
+        if not m:
+            m = pat_alt.search(title)
+            is_alt = True
         if not m:
             return None
-        return m.group(1).strip(), float(m.group(2))
+        try:
+            num = float(m.group(2))
+        except ValueError:
+            return None
+        if num <= 0 or num > 200:
+            return None
+        if is_alt and 1800 <= num <= 2100:
+            return None
+        return m.group(1).strip(), num
 
     # Learn equivalences between Hardcover names and title tags (e.g. "The Mistborn Saga"
     # <-> "Mistborn" -> alias "Nacidos de la bruma") so every book lands in the same saga.
@@ -408,7 +462,7 @@ def compute_series(books: List[Dict]) -> List[Dict]:
                 "title": b["title"],
                 "author": b["author"],
                 "shelf": b["shelf"],
-                "decimal_rating": b.get("decimal_rating"),
+                "decimal_rating": _rating(b),
                 "average_rating": b.get("average_rating"),
                 "pages": b.get("pages"),
                 "cover_path": b.get("cover_path"),
@@ -421,11 +475,11 @@ def compute_series(books: List[Dict]) -> List[Dict]:
         main_positions = {p for p in lib_positions if isinstance(p, int) and p >= 1}
         extra_positions = lib_positions - main_positions  # novellas (#2.5), prequels (#0.5)...
         main_total = max(known_total, max(main_positions) if main_positions else 0)
+        bounded_total = min(main_total, 200)
         total = max(len(lib_positions), main_total + len(extra_positions))
-        missing = [n for n in range(1, main_total + 1) if n not in lib_positions]
         n_read = len({x["num"] for x in read_items})
         catalog = series_catalogs.get(sname) or {}
-        next_missing = missing[0] if missing else None
+        next_missing = next((n for n in range(1, bounded_total + 1) if n not in lib_positions), None)
         series_list.append({
             "name": sname,
             "author": items[0]["author"],

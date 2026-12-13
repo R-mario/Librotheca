@@ -3,6 +3,7 @@
    Hardcover Diff & Pipeline Runner */
 
 window.MiLibrotecaFeatures = (function () {
+  const fetch = window.LibraryAccounts.fetch;
   const $ = sel => document.querySelector(sel);
   const $$ = sel => Array.from(document.querySelectorAll(sel));
 
@@ -20,13 +21,22 @@ window.MiLibrotecaFeatures = (function () {
   };
 
   let ganttChart = null;
-  let tesseractLoaded = false;
+  let tesseractPromise = null;
+  let shareFontsPromise = null;
+  let shareRenderSeq = 0;
   let cmdActiveIdx = 0;
   let cmdResults = [];
+  let cmdSeq = 0;
   let pipelinePollTimer = null;
+  let pipelineWasRunning = false;
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function safeHttpUrl(u) {
+    const s = String(u ?? "").trim();
+    return /^https?:\/\//i.test(s) ? s : "";
   }
 
   const ICONS = {
@@ -99,6 +109,7 @@ window.MiLibrotecaFeatures = (function () {
 
   let cmdSearchTimer = null;
   async function renderCmdResults(qRaw) {
+    const seq = ++cmdSeq;
     const q = (qRaw || "").trim().toLowerCase();
     const books = ctx.getBooks();
     const series = (ctx.getAnalytics().series || []);
@@ -135,11 +146,13 @@ window.MiLibrotecaFeatures = (function () {
     }
 
     // 3. FTS5 highlights if query >= 3 chars
-    if (q.length >= 3) {
+    if (q.length >= 3 && books.some(b => b.highlight_count)) {
       try {
         const res = await fetch(`/api/highlights?q=${encodeURIComponent(q)}&limit=5`);
+        if (seq !== cmdSeq) return;
         if (res.ok) {
           const data = await res.json();
+          if (seq !== cmdSeq) return;
           (data.items || []).forEach(h => {
             items.push({
               kind: "Cita",
@@ -152,6 +165,7 @@ window.MiLibrotecaFeatures = (function () {
       } catch (_) {}
     }
 
+    if (seq !== cmdSeq) return;
     cmdResults = items;
     cmdActiveIdx = 0;
     const listEl = $("#cmd-results");
@@ -176,19 +190,36 @@ window.MiLibrotecaFeatures = (function () {
     });
   }
 
+  function closeTopFeatureModal() {
+    if (!$("#cmd-modal")?.classList.contains("hidden")) {
+      closeCmdPalette();
+      return true;
+    }
+    if (!$("#share-quote-modal")?.classList.contains("hidden")) {
+      closeShareQuoteModal();
+      return true;
+    }
+    if (!$("#hc-modal")?.classList.contains("hidden")) {
+      closeHardcoverModal();
+      return true;
+    }
+    if (!$("#pipe-modal")?.classList.contains("hidden")) {
+      closePipelineModal();
+      return true;
+    }
+    return false;
+  }
+
   function bindCommandPalette() {
     $("#btn-cmd-open")?.addEventListener("click", openCmdPalette);
     $("#btn-cmd-close")?.addEventListener("click", closeCmdPalette);
     $("#cmd-backdrop")?.addEventListener("click", closeCmdPalette);
     document.addEventListener("keydown", e => {
+      if ($("dialog[open]") || document.body.classList.contains("access-pending")) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if ($("#cmd-modal")?.classList.contains("hidden")) openCmdPalette();
         else closeCmdPalette();
-      } else if (e.key === "Escape") {
-        if (!$("#cmd-modal")?.classList.contains("hidden")) closeCmdPalette();
-        else if (!$("#hc-modal")?.classList.contains("hidden")) $("#hc-modal").classList.add("hidden");
-        else if (!$("#pipe-modal")?.classList.contains("hidden")) $("#pipe-modal").classList.add("hidden");
       }
     });
     const inp = $("#cmd-input");
@@ -224,12 +255,19 @@ window.MiLibrotecaFeatures = (function () {
   /* =========================================================================
      2. HARDCOVER DIFF & BATCH SYNC MODAL
      ========================================================================= */
+  function closeHardcoverModal() {
+    const el = $("#hc-modal");
+    if (!el) return;
+    el.classList.add("hidden");
+    el.setAttribute("aria-hidden", "true");
+  }
+
   function bindHardcoverModal() {
     const btn = $("#btn-hc-pull");
     if (!btn) return;
     btn.addEventListener("click", openHardcoverModal);
-    $("#hc-modal-close")?.addEventListener("click", () => $("#hc-modal").classList.add("hidden"));
-    $("#hc-modal-backdrop")?.addEventListener("click", () => $("#hc-modal").classList.add("hidden"));
+    $("#hc-modal-close")?.addEventListener("click", closeHardcoverModal);
+    $("#hc-modal-backdrop")?.addEventListener("click", closeHardcoverModal);
 
     $("#btn-hc-pull-now")?.addEventListener("click", async () => {
       const b = $("#btn-hc-pull-now");
@@ -238,7 +276,7 @@ window.MiLibrotecaFeatures = (function () {
       b.textContent = hcUser ? `Descargando de @${hcUser}…` : "Descargando de Hardcover…";
       try {
         const r = await fetch("/api/hardcover/pull", { method: "POST" });
-        const j = await r.json();
+        const j = await r.json().catch(() => ({}));
         if (r.ok) {
           ctx.showToast(`Hardcover${j.username ? ` @${j.username}` : ""}: ${j.books_updated} libros actualizados`);
           await ctx.reloadLibrary();
@@ -246,6 +284,8 @@ window.MiLibrotecaFeatures = (function () {
         } else {
           ctx.showToast("Error: " + (j.error || r.status));
         }
+      } catch (_) {
+        ctx.showToast("Error de red al conectar con Hardcover");
       } finally {
         b.disabled = false;
         b.innerHTML = `${ICONS.refresh}<span>Traer cambios desde Hardcover</span>`;
@@ -268,7 +308,7 @@ window.MiLibrotecaFeatures = (function () {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ book_ids: ids }),
         });
-        const j = await r.json();
+        const j = await r.json().catch(() => ({}));
         if (r.ok) {
           ctx.showToast(`Sincronizados ${j.synced} libros en Hardcover${hcUser ? ` @${hcUser}` : ""}` + (j.errors?.length ? ` (${j.errors.length} errores)` : ""));
           await ctx.reloadLibrary();
@@ -276,6 +316,8 @@ window.MiLibrotecaFeatures = (function () {
         } else {
           ctx.showToast("Error: " + (j.error || r.status));
         }
+      } catch (_) {
+        ctx.showToast("Error de red al sincronizar con Hardcover");
       } finally {
         b.disabled = false;
         b.textContent = "Enviar seleccionados a Hardcover";
@@ -289,7 +331,11 @@ window.MiLibrotecaFeatures = (function () {
 
   async function openHardcoverModal() {
     if (!ctx.canWrite()) return;
-    $("#hc-modal")?.classList.remove("hidden");
+    const el = $("#hc-modal");
+    if (el) {
+      el.classList.remove("hidden");
+      el.setAttribute("aria-hidden", "false");
+    }
     await loadHardcoverDiff();
   }
 
@@ -320,7 +366,7 @@ window.MiLibrotecaFeatures = (function () {
         </tr>
       `).join("");
       body.querySelectorAll(".hc-open-bk").forEach(a => a.addEventListener("click", () => {
-        $("#hc-modal").classList.add("hidden");
+        closeHardcoverModal();
         ctx.openBook(a.dataset.book);
       }));
     } catch (_) {
@@ -331,25 +377,51 @@ window.MiLibrotecaFeatures = (function () {
   /* =========================================================================
      3. IN-APP PIPELINE RUNNER MODAL
      ========================================================================= */
+  function closePipelineModal() {
+    clearInterval(pipelinePollTimer);
+    pipelinePollTimer = null;
+    const el = $("#pipe-modal");
+    if (!el) return;
+    el.classList.add("hidden");
+    el.setAttribute("aria-hidden", "true");
+  }
+
   function bindPipelineModal() {
     $("#btn-pipeline-open")?.addEventListener("click", () => {
       if (!ctx.canWrite()) return;
-      $("#pipe-modal").classList.remove("hidden");
+      pipelineWasRunning = false;
+      const el = $("#pipe-modal");
+      if (el) {
+        el.classList.remove("hidden");
+        el.setAttribute("aria-hidden", "false");
+      }
       pollPipelineStatus();
     });
-    $("#pipe-modal-close")?.addEventListener("click", () => $("#pipe-modal").classList.add("hidden"));
-    $("#pipe-modal-backdrop")?.addEventListener("click", () => $("#pipe-modal").classList.add("hidden"));
+    $("#pipe-modal-close")?.addEventListener("click", closePipelineModal);
+    $("#pipe-modal-backdrop")?.addEventListener("click", closePipelineModal);
 
     $("#btn-pipe-start")?.addEventListener("click", async () => {
+      const startBtn = $("#btn-pipe-start");
       const skipDrive = !$("#pipe-opt-drive").checked;
       const skipEnrich = !$("#pipe-opt-enrich").checked;
-      const res = await fetch("/api/pipeline/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ skip_drive: skipDrive, skip_enrich: skipEnrich }),
-      });
-      if (res.ok || res.status === 409) {
-        startPipelinePolling();
+      if (startBtn) startBtn.disabled = true;
+      try {
+        const res = await fetch("/api/pipeline/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skip_drive: skipDrive, skip_enrich: skipEnrich }),
+        });
+        if (res.ok || res.status === 409) {
+          pipelineWasRunning = true;
+          startPipelinePolling();
+        } else {
+          const j = await res.json().catch(() => ({}));
+          ctx.showToast(j.error || "No se pudo iniciar la actualización");
+          if (startBtn) startBtn.disabled = false;
+        }
+      } catch (_) {
+        ctx.showToast("Error de red al iniciar la actualización");
+        if (startBtn) startBtn.disabled = false;
       }
     });
   }
@@ -362,7 +434,9 @@ window.MiLibrotecaFeatures = (function () {
 
   async function pollPipelineStatus() {
     try {
-      const st = await (await fetch("/api/pipeline/status")).json();
+      const r = await fetch("/api/pipeline/status");
+      if (!r.ok) return;
+      const st = await r.json();
       const logEl = $("#pipe-log");
       const statusEl = $("#pipe-status-text");
       const startBtn = $("#btn-pipe-start");
@@ -372,14 +446,25 @@ window.MiLibrotecaFeatures = (function () {
       }
       if (startBtn) startBtn.disabled = !!st.running;
       if (st.running) {
+        pipelineWasRunning = true;
+        if (!pipelinePollTimer && !$("#pipe-modal")?.classList.contains("hidden")) {
+          pipelinePollTimer = setInterval(pollPipelineStatus, 1200);
+        }
         statusEl.textContent = `En ejecución desde ${st.started_at || ""}…`;
       } else if (st.finished_at) {
         clearInterval(pipelinePollTimer);
+        pipelinePollTimer = null;
         if (st.exit_code === 0) {
-          statusEl.textContent = `Completado con éxito (${st.finished_at}). Recargando biblioteca…`;
-          await ctx.reloadLibrary();
-          ctx.showToast("Biblioteca actualizada con los últimos datos");
+          if (pipelineWasRunning) {
+            pipelineWasRunning = false;
+            statusEl.textContent = `Completado con éxito (${st.finished_at}). Recargando biblioteca…`;
+            await ctx.reloadLibrary();
+            ctx.showToast("Biblioteca actualizada con los últimos datos");
+          } else {
+            statusEl.textContent = `Última ejecución completada (${st.finished_at}).`;
+          }
         } else {
+          pipelineWasRunning = false;
           statusEl.textContent = `Finalizado con código ${st.exit_code} (${st.finished_at}).`;
         }
       } else {
@@ -393,17 +478,20 @@ window.MiLibrotecaFeatures = (function () {
      ========================================================================= */
   async function ensureTesseract() {
     if (window.Tesseract) return window.Tesseract;
-    if (!tesseractLoaded) {
-      tesseractLoaded = true;
-      await new Promise((resolve, reject) => {
+    if (!tesseractPromise) {
+      tesseractPromise = new Promise((resolve, reject) => {
         const s = document.createElement("script");
         s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
-        s.onload = resolve;
-        s.onerror = reject;
+        s.onload = () => resolve(window.Tesseract);
+        s.onerror = err => {
+          tesseractPromise = null;
+          s.remove();
+          reject(err || new Error("No se pudo cargar el motor OCR"));
+        };
         document.head.appendChild(s);
       });
     }
-    return window.Tesseract;
+    return tesseractPromise;
   }
 
   function cleanOcrText(raw) {
@@ -485,6 +573,7 @@ window.MiLibrotecaFeatures = (function () {
      5. HIGHLIGHT INTERACTIONS (Fav, #Tags, Context, Related Quotes, Share Studio)
      ========================================================================= */
   function renderHighlightActionBar(h) {
+    const { local, adjacent, related } = ctx.quoteOptions(h.book_id);
     const tags = Array.isArray(h.tags) ? h.tags : [];
     const fav = !!h.is_favorite;
     const writable = ctx.canWrite();
@@ -509,20 +598,22 @@ window.MiLibrotecaFeatures = (function () {
         <button type="button" class="hl-act-btn btn-hl-tag" data-hl="${esc(h.id)}" data-tags="${esc(tags.join(", "))}" title="Añadir o editar etiquetas conceptuales">
           ${ICONS.tag}<span>Etiquetas${tags.length ? ` (${tags.length})` : ""}</span>
         </button>` : (fav ? `<span class="hl-act-btn is-fav" style="cursor:default">${ICONS.starFill}<span>Favorita</span></span>` : "")}
-        <button type="button" class="hl-act-btn btn-hl-ctx" data-hl="${esc(h.id)}" title="Ver los párrafos anteriores y posteriores en el libro">
-          ${ICONS.context}<span>Contexto</span>
-        </button>
+        ${local || adjacent ? `
+        <button type="button" class="hl-act-btn btn-hl-ctx" data-hl="${esc(h.id)}" title="${local ? "Ver el contexto en el libro" : "Ver la cita anterior y la siguiente"}">
+          ${ICONS.context}<span>${local ? "Contexto" : "Citas cercanas"}</span>
+        </button>` : ""}
+        ${related ? `
         <button type="button" class="hl-act-btn btn-hl-rel" data-hl="${esc(h.id)}" title="Buscar citas relacionadas en otros libros">
           ${ICONS.link}<span>Relacionadas</span>
-        </button>
+        </button>` : ""}
         <button type="button" class="hl-act-btn btn-hl-share" data-share="${esc(sharePayload)}" title="Compartir cita en redes o descargar imagen">
           ${ICONS.share}<span>Compartir</span>
         </button>
         ${tags.map(t => `<span class="concept-tag" data-tag="${esc(t)}">#${esc(t)}</span>`).join("")}
       </div>
-      <div class="hl-tag-editor hidden" id="taged-${esc(h.id)}"></div>
-      <div class="hl-context-box hidden" id="ctx-${esc(h.id)}"></div>
-      <div class="hl-related-box hidden" id="rel-${esc(h.id)}"></div>
+      <div class="hl-tag-editor hidden" data-hl-panel="taged" data-hl="${esc(h.id)}"></div>
+      <div class="hl-context-box hidden" data-hl-panel="ctx" data-hl="${esc(h.id)}"></div>
+      <div class="hl-related-box hidden" data-hl-panel="rel" data-hl="${esc(h.id)}"></div>
     `;
   }
 
@@ -1168,16 +1259,21 @@ window.MiLibrotecaFeatures = (function () {
 
   async function renderShareCanvas() {
     const canvas = $("#share-preview-canvas");
-    if (!canvas || !shareState.data) return;
+    if (!canvas || !shareState.data || !shareState.open) return;
+    const myRenderSeq = ++shareRenderSeq;
     try {
       if (document.fonts) {
-        await Promise.all([
-          document.fonts.ready,
-          document.fonts.load('400 38px "Caveat"').catch(() => {}),
-          document.fonts.load('400 54px "Newsreader"').catch(() => {}),
-        ]);
+        if (!shareFontsPromise) {
+          shareFontsPromise = Promise.all([
+            document.fonts.ready,
+            document.fonts.load('400 38px "Caveat"').catch(() => {}),
+            document.fonts.load('400 54px "Newsreader"').catch(() => {}),
+          ]).catch(() => {});
+        }
+        await shareFontsPromise;
       }
     } catch (_) {}
+    if (myRenderSeq !== shareRenderSeq || !shareState.open || !shareState.data) return;
 
     const fmt = SHARE_FORMATS[shareState.format] || SHARE_FORMATS.portrait;
     const W = fmt.w;
@@ -1878,7 +1974,7 @@ window.MiLibrotecaFeatures = (function () {
       ? shareState.bookHighlights.length > 0
       : !!(d.quote || "").trim();
     const quoteActive = hasAnyQuote && shareState.includeQuote;
-    const hasCover = !!(d.cover_path && !d.cover_missing);
+    const hasCover = !!ctx.buildCoverSrc(d.cover_path, d.book_id);
     const hasNote = quoteActive && !!(d.note || "").trim();
     const hasSavedReview = !!(d.my_review || "").trim();
     const canToggleReview = hasSavedReview || shareState.mode === "book";
@@ -1951,9 +2047,10 @@ window.MiLibrotecaFeatures = (function () {
   }
 
   function loadShareCover(data, seq) {
-    if (!data.cover_path || data.cover_missing) return;
+    if (!ctx.buildCoverSrc(data.cover_path, data.book_id)) return;
     const img = new Image();
     img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
     img.onload = () => {
       if (shareState.reqSeq !== seq) return;
       shareState.coverImg = img;
@@ -1967,6 +2064,7 @@ window.MiLibrotecaFeatures = (function () {
     if (!modal || !rawInfo) return;
 
     const seq = ++shareState.reqSeq;
+    shareState.ctxSeq++;
     const books = ctx.getBooks() || [];
     const book = books.find(b => b.id === rawInfo.book_id) || null;
 
@@ -1998,7 +2096,7 @@ window.MiLibrotecaFeatures = (function () {
     shareState.theme = (pageTheme === "paper" || pageTheme === "light") ? "paper" : "ink";
     shareState.color = ["yellow", "green", "blue", "red"].includes(data.color) ? data.color : "accent";
     shareState.includeQuote = true;
-    shareState.includeCover = !!(data.cover_path && !data.cover_missing);
+    shareState.includeCover = !!ctx.buildCoverSrc(data.cover_path, data.book_id);
     shareState.includeContext = true;
     shareState.includeNote = !!data.note;
     shareState.includeReview = false; // In quote mode, review is opt-in
@@ -2029,6 +2127,7 @@ window.MiLibrotecaFeatures = (function () {
     if (!modal || !book) return;
 
     const seq = ++shareState.reqSeq;
+    shareState.ctxSeq++;
     const hls = Array.isArray(book.highlights)
       ? [...book.highlights].filter(h => (h.quote || "").trim()).sort((a, b) => (b.is_favorite ? 1 : 0) - (a.is_favorite ? 1 : 0))
       : [];
@@ -2063,7 +2162,7 @@ window.MiLibrotecaFeatures = (function () {
     shareState.color = "accent";
     shareState.includeReview = true;  // In book mode, review is checked by default!
     shareState.includeQuote = false;  // In book mode, quote is opt-in!
-    shareState.includeCover = !!(data.cover_path && !data.cover_missing);
+    shareState.includeCover = !!ctx.buildCoverSrc(data.cover_path, data.book_id);
     shareState.includeContext = true;
     shareState.includeNote = !!(firstHl && (firstHl.note || "").trim());
     shareState.reviewText = data.my_review;
@@ -2093,6 +2192,8 @@ window.MiLibrotecaFeatures = (function () {
     const modal = $("#share-quote-modal");
     if (!modal) return;
     shareState.open = false;
+    shareState.ctxSeq++;
+    shareRenderSeq++;
     modal.classList.add("hidden");
     modal.setAttribute("aria-hidden", "true");
   }
@@ -2267,22 +2368,41 @@ window.MiLibrotecaFeatures = (function () {
   function bindHighlightActions(containerEl, onUpdated) {
     if (!containerEl) return;
 
+    function findPanelForBtn(btn, kind, hlId) {
+      const card = btn.closest(".hl-card");
+      if (card) {
+        const direct = card.querySelector(`[data-hl-panel="${kind}"]`);
+        if (direct) return direct;
+      }
+      return containerEl.querySelector(`[data-hl-panel="${kind}"][data-hl="${CSS.escape(hlId)}"]`);
+    }
+
     containerEl.querySelectorAll(".btn-hl-fav").forEach(btn => {
       if (btn._b) return;
       btn._b = true;
       btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
         const hlId = btn.dataset.hl;
         const nextFav = !btn.classList.contains("is-fav");
-        const r = await fetch(`/api/highlights/${encodeURIComponent(hlId)}/meta`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ is_favorite: nextFav }),
-        });
-        if (r.ok) {
-          btn.classList.toggle("is-fav", nextFav);
-          btn.innerHTML = `${nextFav ? ICONS.starFill : ICONS.star}<span>Favorita</span>`;
-          ctx.showToast(nextFav ? "Cita marcada como favorita" : "Quitada de favoritas");
-          if (onUpdated) onUpdated();
+        btn.disabled = true;
+        try {
+          const r = await fetch(`/api/highlights/${encodeURIComponent(hlId)}/meta`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_favorite: nextFav }),
+          });
+          if (r.ok) {
+            btn.classList.toggle("is-fav", nextFav);
+            btn.innerHTML = `${nextFav ? ICONS.starFill : ICONS.star}<span>Favorita</span>`;
+            ctx.showToast(nextFav ? "Cita marcada como favorita" : "Quitada de favoritas");
+            if (onUpdated) onUpdated({ kind: "favorite", hlId, is_favorite: nextFav });
+          } else {
+            ctx.showToast("No se pudo actualizar la cita");
+          }
+        } catch (_) {
+          ctx.showToast("Error de red al guardar la favorita");
+        } finally {
+          btn.disabled = false;
         }
       });
     });
@@ -2292,7 +2412,7 @@ window.MiLibrotecaFeatures = (function () {
       btn._b = true;
       btn.addEventListener("click", () => {
         const hlId = btn.dataset.hl;
-        const box = containerEl.querySelector(`#taged-${CSS.escape(hlId)}`);
+        const box = findPanelForBtn(btn, "taged", hlId);
         if (!box) return;
         if (!box.classList.contains("hidden")) {
           box.classList.add("hidden");
@@ -2305,58 +2425,84 @@ window.MiLibrotecaFeatures = (function () {
         let working = Array.from(new Set(initialTags));
         const allKnown = ctx.getAnalytics()?.concept_tags || [];
 
-        function renderTagEditor() {
-          const inpVal = (box.querySelector(".tag-ed-input")?.value || "").trim().replace(/^#/, "").toLowerCase();
+        function renderSuggestions() {
+          const sugEl = box.querySelector(".tag-ed-sug-wrap");
+          const inp = box.querySelector(".tag-ed-input");
+          if (!sugEl) return;
+          const inpVal = (inp?.value || "").trim().replace(/^#/, "").toLowerCase();
           const suggestions = allKnown
             .filter(t => !working.includes(t) && (!inpVal || t.includes(inpVal)))
             .slice(0, 8);
-          box.innerHTML = `
-            <div class="tag-ed-chips">
-              ${working.map(t => `<span class="tag-ed-chip">#${esc(t)}<button type="button" class="tag-ed-rm" data-t="${esc(t)}" aria-label="Quitar ${esc(t)}">×</button></span>`).join("")}
-              <input type="text" class="tag-ed-input" value="${esc(inpVal)}" placeholder="Añadir etiqueta (Enter)…" autocomplete="off" />
-            </div>
-            ${suggestions.length ? `
-              <div class="tag-ed-sug">
-                <span class="muted text-xs">Existentes:</span>
-                ${suggestions.map(t => `<button type="button" class="tag-ed-sug-btn" data-t="${esc(t)}">#${esc(t)}</button>`).join("")}
-              </div>` : ""}
-            <div class="row-actions-end mt-8">
-              <button type="button" class="btn-ghost btn-sm tag-ed-cancel">Cancelar</button>
-              <button type="button" class="btn-primary btn-sm tag-ed-save">Guardar etiquetas</button>
-            </div>
-          `;
-          const inp = box.querySelector(".tag-ed-input");
-          if (inp) {
-            inp.focus();
-            inp.setSelectionRange(inp.value.length, inp.value.length);
-            inp.addEventListener("input", () => renderTagEditor());
-            inp.addEventListener("keydown", e => {
-              if (e.key === "Enter" || e.key === ",") {
-                e.preventDefault();
-                const nv = inp.value.trim().replace(/^#/, "").toLowerCase();
-                if (nv && !working.includes(nv)) working.push(nv);
-                inp.value = "";
-                renderTagEditor();
-              } else if (e.key === "Backspace" && !inp.value && working.length) {
-                working.pop();
-                renderTagEditor();
-              }
-            });
-          }
-          box.querySelectorAll(".tag-ed-rm").forEach(b => b.addEventListener("click", () => {
-            working = working.filter(x => x !== b.dataset.t);
-            renderTagEditor();
-          }));
-          box.querySelectorAll(".tag-ed-sug-btn").forEach(b => b.addEventListener("click", () => {
+          sugEl.innerHTML = suggestions.length ? `
+            <div class="tag-ed-sug">
+              <span class="muted text-xs">Existentes:</span>
+              ${suggestions.map(t => `<button type="button" class="tag-ed-sug-btn" data-t="${esc(t)}">#${esc(t)}</button>`).join("")}
+            </div>` : "";
+          sugEl.querySelectorAll(".tag-ed-sug-btn").forEach(b => b.addEventListener("click", () => {
             if (!working.includes(b.dataset.t)) working.push(b.dataset.t);
             const curInp = box.querySelector(".tag-ed-input");
             if (curInp) curInp.value = "";
-            renderTagEditor();
+            renderChips();
+            renderSuggestions();
+            box.querySelector(".tag-ed-input")?.focus();
           }));
-          box.querySelector(".tag-ed-cancel")?.addEventListener("click", () => box.classList.add("hidden"));
-          box.querySelector(".tag-ed-save")?.addEventListener("click", async () => {
-            const pending = (box.querySelector(".tag-ed-input")?.value || "").trim().replace(/^#/, "").toLowerCase();
-            if (pending && !working.includes(pending)) working.push(pending);
+        }
+
+        function renderChips() {
+          const chipsWrap = box.querySelector(".tag-ed-chips-list");
+          if (!chipsWrap) return;
+          chipsWrap.innerHTML = working.map(t =>
+            `<span class="tag-ed-chip">#${esc(t)}<button type="button" class="tag-ed-rm" data-t="${esc(t)}" aria-label="Quitar ${esc(t)}">×</button></span>`
+          ).join("");
+          chipsWrap.querySelectorAll(".tag-ed-rm").forEach(b => b.addEventListener("click", () => {
+            working = working.filter(x => x !== b.dataset.t);
+            renderChips();
+            renderSuggestions();
+            box.querySelector(".tag-ed-input")?.focus();
+          }));
+        }
+
+        box.innerHTML = `
+          <div class="tag-ed-chips">
+            <span class="tag-ed-chips-list" style="display:contents"></span>
+            <input type="text" class="tag-ed-input" value="" placeholder="Añadir etiqueta (Enter)…" aria-label="Añadir etiqueta" autocomplete="off" />
+          </div>
+          <div class="tag-ed-sug-wrap"></div>
+          <div class="row-actions-end mt-8">
+            <button type="button" class="btn-ghost btn-sm tag-ed-cancel">Cancelar</button>
+            <button type="button" class="btn-primary btn-sm tag-ed-save">Guardar etiquetas</button>
+          </div>
+        `;
+        renderChips();
+        renderSuggestions();
+
+        const inp = box.querySelector(".tag-ed-input");
+        if (inp) {
+          inp.focus();
+          inp.addEventListener("input", renderSuggestions);
+          inp.addEventListener("keydown", e => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              const nv = inp.value.trim().replace(/^#/, "").toLowerCase();
+              if (nv && !working.includes(nv)) working.push(nv);
+              inp.value = "";
+              renderChips();
+              renderSuggestions();
+            } else if (e.key === "Backspace" && !inp.value && working.length) {
+              working.pop();
+              renderChips();
+              renderSuggestions();
+            }
+          });
+        }
+        box.querySelector(".tag-ed-cancel")?.addEventListener("click", () => box.classList.add("hidden"));
+        const saveBtn = box.querySelector(".tag-ed-save");
+        saveBtn?.addEventListener("click", async () => {
+          if (saveBtn.disabled) return;
+          const pending = (box.querySelector(".tag-ed-input")?.value || "").trim().replace(/^#/, "").toLowerCase();
+          if (pending && !working.includes(pending)) working.push(pending);
+          saveBtn.disabled = true;
+          try {
             const r = await fetch(`/api/highlights/${encodeURIComponent(hlId)}/meta`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
@@ -2366,13 +2512,18 @@ window.MiLibrotecaFeatures = (function () {
               const j = await r.json();
               box.classList.add("hidden");
               ctx.showToast(`Etiquetas guardadas (${(j.tags || []).length})`);
-              if (onUpdated) onUpdated();
+              if (onUpdated) onUpdated({ kind: "tags", hlId, tags: j.tags || [] });
+            } else {
+              ctx.showToast("No se pudieron guardar las etiquetas");
             }
-          });
-        }
+          } catch (_) {
+            ctx.showToast("Error de red al guardar etiquetas");
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
 
         box.classList.remove("hidden");
-        renderTagEditor();
       });
     });
 
@@ -2573,25 +2724,23 @@ window.MiLibrotecaFeatures = (function () {
         const afterHtml = (data.after || []).map(p => `<p class="ctx-para ctx-surrounding">${esc(p)}</p>`).join("");
         bodyHtml += `<div class="ctx-prose">${beforeHtml}${matchedHtml}${afterHtml}</div>`;
       } else {
-        bodyHtml += `<div class="ctx-notice">${esc(data.message || "No hay texto completo local para este libro.")}${data.source_url ? ` <a class="hl-book-link" target="_blank" rel="noopener" href="${esc(data.source_url)}">Abrir en Play Libros ↗</a>` : ""}</div>`;
-        if ((data.can_download_zlibrary || data.can_retry_zlibrary) && ctx.canWrite()) {
-          if (data.zlibrary_configured) {
-            const btnLabel = data.can_download_zlibrary ? "Buscar EPUB en Z-Library" : "Probar otra edición en Z-Library";
-            bodyHtml += `
-              <div class="ctx-zlib-cta">
-                <button type="button" class="hl-act-btn btn-ctx-zlib-search">
-                  ${ICONS.download}<span>${btnLabel}</span>
-                </button>
-                <span class="ctx-zlib-hint">Busca sin gastar descargas; te pedirá confirmación antes de descargar.</span>
-              </div>
-              <div class="ctx-zlib-panel hidden"></div>
-            `;
-          } else if (data.can_download_zlibrary) {
-            bodyHtml += `<div class="ctx-zlib-hint">Para descargar este EPUB al vuelo desde Z-Library, configura <code>zlibrary_remix_userid</code> y <code>zlibrary_remix_userkey</code> (o email/contraseña) en <code>config/secrets.json</code>.</div>`;
-          }
-        }
         const prev = data.neighbors?.prev;
         const next = data.neighbors?.next;
+        const safeSrcUrl = safeHttpUrl(data.source_url);
+        if (!(prev || next) || safeSrcUrl) {
+          bodyHtml += `<div class="ctx-notice">${esc(data.message || "No hay texto completo local para este libro.")}${safeSrcUrl ? ` <a class="hl-book-link" target="_blank" rel="noopener noreferrer" href="${esc(safeSrcUrl)}">Abrir en Play Libros ↗</a>` : ""}</div>`;
+        }
+        if (data.zlibrary_configured && (data.can_download_zlibrary || data.can_retry_zlibrary) && ctx.canWrite()) {
+          const btnLabel = data.can_download_zlibrary ? "Buscar EPUB en Z-Library" : "Probar otra edición en Z-Library";
+          bodyHtml += `
+            <div class="ctx-zlib-cta">
+              <button type="button" class="hl-act-btn btn-ctx-zlib-search">
+                ${ICONS.download}<span>${btnLabel}</span>
+              </button>
+            </div>
+            <div class="ctx-zlib-panel hidden"></div>
+          `;
+        }
         if (prev || next) {
           bodyHtml += `<div class="ctx-neighbors">`;
           if (prev) {
@@ -2650,7 +2799,7 @@ window.MiLibrotecaFeatures = (function () {
       btn._b = true;
       btn.addEventListener("click", () => {
         const hlId = btn.dataset.hl;
-        const box = containerEl.querySelector(`#ctx-${CSS.escape(hlId)}`);
+        const box = findPanelForBtn(btn, "ctx", hlId);
         if (!box) return;
         if (!box.classList.contains("hidden")) {
           box.classList.add("hidden");
@@ -2666,7 +2815,7 @@ window.MiLibrotecaFeatures = (function () {
       btn._b = true;
       btn.addEventListener("click", async () => {
         const hlId = btn.dataset.hl;
-        const box = containerEl.querySelector(`#rel-${CSS.escape(hlId)}`);
+        const box = findPanelForBtn(btn, "rel", hlId);
         if (!box) return;
         if (!box.classList.contains("hidden")) {
           box.classList.add("hidden");
@@ -2720,578 +2869,292 @@ window.MiLibrotecaFeatures = (function () {
     });
   }
 
-  /* =========================================================================
-     6. SAGAS & "¿QUÉ LEO AHORA?" SOPHISTICATED DISCOVER VIEW
-     ========================================================================= */
+  /* 6. BookDive. Separar siempre los pendientes de los descubrimientos. */
   const recState = {
-    mode: "balanced",
-    dismissed: new Set(),
-    heroIndex: 0,
-    visibleCount: 18,
-    lastData: null,
-    reqSeq: 0,
-    showFavoritesDrawer: false,
-    rouletteActive: false,
+    scope: null, request: 0, dismissed: new Set(), data: null, visible: 9, searchTimer: null,
+    catalogLanguages: ["es", "en"],
   };
+  const filterNames = {
+    "pick-query": "q", "pick-genre": "genre", "pick-max-pages": "max_pages", "pick-fiction": "fiction",
+    "pick-lang": "language", "pick-mood": "mood", "pick-min-rating": "min_rating",
+    "pick-min-months": "min_months", "pick-sort": "sort", "pick-mode": "mode",
+  };
+  const fmt = n => Number(n).toLocaleString("es-ES", { useGrouping: "always" });
 
   function bindDiscoverControls() {
-    [
-      "#pick-max-pages",
-      "#pick-genre",
-      "#pick-fiction",
-      "#pick-lang",
-      "#pick-mood",
-      "#pick-min-rating",
-      "#pick-min-months",
-      "#pick-sort",
-    ].forEach(sel => {
-      $(sel)?.addEventListener("change", () => {
-        recState.heroIndex = 0;
-        recState.visibleCount = 18;
-        recState.rouletteActive = false;
-        fetchAndRenderRecommendations();
-      });
-    });
-
-    $$("#pick-mode-pills .rec-mode-pill").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const nextMode = btn.dataset.mode || "balanced";
-        if (nextMode === recState.mode && !recState.rouletteActive) return;
-        recState.mode = nextMode;
-        recState.heroIndex = 0;
-        recState.visibleCount = 18;
-        recState.rouletteActive = false;
-        $$("#pick-mode-pills .rec-mode-pill").forEach(b => {
-          const active = b.dataset.mode === nextMode;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", String(active));
-        });
-        fetchAndRenderRecommendations();
-      });
-    });
-
-    $("#btn-pick-roulette")?.addEventListener("click", pickWeightedRoulette);
-
-    $("#btn-pick-restore")?.addEventListener("click", () => {
+    $$(".recommend-tab").forEach(el => el.onclick = () => selectSource(el.dataset.source));
+    $("#pick-filters-toggle").onclick = e => {
+      const hidden = $("#pick-filters").classList.toggle("hidden");
+      e.currentTarget.setAttribute("aria-expanded", String(!hidden));
+    };
+    $$("#pick-filters select, #pick-mode").forEach(el => el.onchange = () => fetchRecommendations());
+    $("#pick-query").oninput = () => {
+      clearTimeout(recState.searchTimer);
+      recState.searchTimer = setTimeout(fetchRecommendations, 220);
+    };
+    $("#btn-pick-reset-filters").onclick = () => {
+      clearRecommendations();
+      fetchRecommendations();
+    };
+    $("#btn-pick-restore").onclick = () => {
       recState.dismissed.clear();
-      recState.heroIndex = 0;
-      recState.rouletteActive = false;
-      ctx.showToast("Candidatos descartados restaurados");
-      fetchAndRenderRecommendations();
-    });
+      fetchRecommendations();
+    };
+    $("#btn-pick-more").onclick = () => {
+      recState.visible += 9;
+      if (recState.visible > recState.data.items.length) fetchRecommendations(true);
+      else renderPicks();
+    };
+    $("#btn-pick-roulette").onclick = () => {
+      const data = recState.data;
+      if (!data || data.items.length < 2) return;
+      const i = 1 + Math.floor(Math.random() ** 1.65 * Math.min(data.items.length - 1, 16));
+      data.items.unshift(data.items.splice(i, 1)[0]);
+      renderPicks();
+    };
+    $("#suggestion-close").onclick = () => $("#book-suggestion").close();
+    $("#book-suggestion").onclick = e => { if (e.target === e.currentTarget) e.target.close(); };
+    $("#suggestion-body").addEventListener("click", recommendationAction);
+    $("#pick-results").addEventListener("click", recommendationAction);
+  }
 
-    $("#btn-pick-reset-filters")?.addEventListener("click", () => {
-      ["#pick-max-pages", "#pick-min-rating", "#pick-min-months"].forEach(s => { if ($(s)) $(s).value = "0"; });
-      ["#pick-genre", "#pick-fiction", "#pick-lang", "#pick-mood"].forEach(s => { if ($(s)) $(s).value = ""; });
-      if ($("#pick-sort")) $("#pick-sort").value = "score";
-      recState.heroIndex = 0;
-      recState.visibleCount = 18;
-      recState.rouletteActive = false;
-      fetchAndRenderRecommendations();
-    });
+  function clearRecommendations() {
+    for (const id of Object.keys(filterNames)) {
+      const field = $("#" + id);
+      if (field.tagName === "SELECT") field.selectedIndex = 0;
+      else field.value = "";
+    }
+  }
 
-    $("#btn-pick-more")?.addEventListener("click", () => {
-      recState.visibleCount += 18;
-      if (recState.lastData) renderRecommendationGrid(recState.lastData);
-    });
+  function selectSource(scope) {
+    if (scope === recState.scope) return;
+    recState.scope = scope;
+    clearRecommendations();
+    renderDiscoverView();
+  }
+
+  function setOptions(id, values, placeholder, labels = {}) {
+    const el = $("#" + id);
+    const prev = el.value;
+    el.replaceChildren(new Option(placeholder, ""), ...values.map(v => new Option(labels[v] || v, v)));
+    if (values.includes(prev)) el.value = prev;
+    el.classList.toggle("hidden", !values.length);
   }
 
   function renderDiscoverView() {
     const books = ctx.getBooks();
     const tbr = books.filter(b => b.shelf === "to-read");
-
-    const genres = Array.from(new Set(tbr.map(b => b.primary_genre).filter(Boolean))).sort();
-    const moods = Array.from(new Set(tbr.flatMap(b => b.hc_moods || []))).sort();
-    fillSelectOnce("#pick-genre", genres, "Cualquier temática");
-    fillSelectOnce("#pick-mood", moods, "Cualquier tono (Hardcover)");
-
-    fetchAndRenderRecommendations();
+    const read = books.filter(b => b.shelf === "read");
+    if (!recState.scope) recState.scope = tbr.length ? "to-read" : "general";
+    const general = recState.scope === "general";
+    $$(".recommend-tab").forEach(el => el.setAttribute("aria-pressed", String(recState.scope === el.dataset.source)));
+    $("#pick-tbr-count").textContent = fmt(tbr.length);
+    $("#pick-min-months").classList.toggle("hidden", general || !tbr.some(b => b.date_added));
+    $("#pick-query").placeholder = general ? "Buscar libros" : "Buscar pendientes";
+    $("#pick-mode option[value=balanced]").textContent = !books.length ? "Selección inicial" : "Según tus gustos";
+    $("#pick-mode option[value=rescue]").hidden = general || !tbr.some(b => b.date_added);
+    $("#pick-mode option[value=favorites]").hidden = !read.some(b => (b.decimal_rating || b.my_rating) >= 4
+      || b.custom_shelves?.some(s => /^(?:favorit[oa]s?|favourites?|favorites?)$/i.test(s)));
+    $("#pick-mode option[value=change_pace]").hidden = !read.length;
+    if ($("#pick-mode").selectedOptions[0]?.hidden) $("#pick-mode").value = "balanced";
+    $$("#pick-sort option").forEach(opt => {
+      opt.hidden = general && ["oldest", "favorites_dna", "recent_balance"].includes(opt.value);
+    });
+    const unique = arr => Array.from(new Set(arr.filter(Boolean))).sort((a, b) => a.localeCompare(b, "es"));
+    setOptions("pick-genre", general ? ctx.getGenres() : unique(tbr.map(b => b.primary_genre)), "Cualquier temática");
+    setOptions("pick-mood", general ? [] : unique(tbr.flatMap(b => b.hc_moods || [])), "Cualquier tono");
+    languageOptions(general ? recState.catalogLanguages : unique(tbr.map(b => b.language)));
+    if ($("#discover-mode").value === "foryou") fetchRecommendations();
     renderSeriesGrid();
   }
 
-  function fillSelectOnce(sel, values, placeholder) {
-    const el = $(sel);
-    if (!el) return;
-    const prev = el.value;
-    el.innerHTML = `<option value="">${esc(placeholder)}</option>` + values.map(v => `<option value="${esc(v)}">${esc(v.charAt(0).toUpperCase() + v.slice(1))}</option>`).join("");
-    if (values.includes(prev)) el.value = prev;
+  function languageOptions(codes) {
+    const labels = { es: "Español", en: "Inglés", ca: "Catalán", fr: "Francés", pt: "Portugués", it: "Italiano",
+      de: "Alemán", ar: "Árabe", id: "Indonesio", ja: "Japonés", pl: "Polaco", fa: "Persa", no: "Noruego",
+      sv: "Sueco", da: "Danés", fil: "Filipino", nl: "Neerlandés", vi: "Vietnamita", ru: "Ruso", ro: "Rumano",
+      tr: "Turco", mul: "Varios idiomas" };
+    setOptions("pick-lang", codes, "Idioma de la edición", labels);
   }
 
-  function hasActiveDiscoverFilters() {
-    return (
-      parseInt($("#pick-max-pages")?.value || "0", 10) > 0 ||
-      Boolean($("#pick-genre")?.value) ||
-      Boolean($("#pick-fiction")?.value) ||
-      Boolean($("#pick-lang")?.value) ||
-      Boolean($("#pick-mood")?.value) ||
-      parseFloat($("#pick-min-rating")?.value || "0") > 0 ||
-      parseInt($("#pick-min-months")?.value || "0", 10) > 0 ||
-      ($("#pick-sort")?.value || "score") !== "score"
-    );
-  }
-
-  async function fetchAndRenderRecommendations() {
-    const seq = ++recState.reqSeq;
-    const params = new URLSearchParams();
-    params.set("mode", recState.mode);
-    params.set("limit", "120");
-    const maxPages = $("#pick-max-pages")?.value || "0";
-    const genre = $("#pick-genre")?.value || "";
-    const fiction = $("#pick-fiction")?.value || "";
-    const lang = $("#pick-lang")?.value || "";
-    const mood = $("#pick-mood")?.value || "";
-    const minR = $("#pick-min-rating")?.value || "0";
-    const minM = $("#pick-min-months")?.value || "0";
-    const sortBy = $("#pick-sort")?.value || "score";
-
-    if (maxPages && maxPages !== "0") params.set("max_pages", maxPages);
-    if (genre) params.set("genre", genre);
-    if (fiction !== "") params.set("fiction", fiction);
-    if (lang) params.set("language", lang);
-    if (mood) params.set("mood", mood);
-    if (minR && minR !== "0") params.set("min_rating", minR);
-    if (minM && minM !== "0") params.set("min_months", minM);
-    if (sortBy && sortBy !== "score") params.set("sort", sortBy);
-    if (recState.dismissed.size) {
-      params.set("exclude", Array.from(recState.dismissed).join(","));
-    }
-
-    $("#btn-pick-reset-filters")?.classList.toggle("hidden", !hasActiveDiscoverFilters());
-    const restoreBtn = $("#btn-pick-restore");
-    if (restoreBtn) {
-      restoreBtn.classList.toggle("hidden", recState.dismissed.size === 0);
-      if (recState.dismissed.size > 0) {
-        restoreBtn.textContent = `Restaurar descartados (${recState.dismissed.size})`;
+  async function fetchRecommendations(more = false) {
+    clearTimeout(recState.searchTimer);
+    const seq = ++recState.request;
+    if (!more) recState.visible = 9;
+    const params = new URLSearchParams({ scope: recState.scope, limit: String(Math.max(36, recState.visible)) });
+    let count = 0;
+    for (const [id, name] of Object.entries(filterNames)) {
+      const field = $("#" + id);
+      const value = field.value.trim();
+      if (value && !field.classList.contains("hidden") && value !== "score" && value !== "balanced") {
+        params.set(name, value);
+        count++;
       }
     }
-
+    if (recState.dismissed.size) params.set("exclude", [...recState.dismissed].join(","));
+    $("#btn-pick-reset-filters").classList.toggle("hidden", !count);
+    $("#btn-pick-restore").classList.toggle("hidden", !recState.dismissed.size);
+    $("#btn-pick-roulette").disabled = true;
+    $("#btn-pick-more").disabled = true;
+    $("#pick-count").textContent = "";
+    const target = $("#pick-results");
+    target.setAttribute("aria-busy", "true");
+    if (!more && recState.data?.scope !== recState.scope) target.innerHTML = "";
+    const loading = setTimeout(() => {
+      if (seq === recState.request) $("#pick-count").textContent = "Buscando lecturas…";
+    }, 350);
     try {
-      const res = await fetch(`/api/recommendations?${params.toString()}`);
-      if (!res.ok) throw new Error("HTTP " + res.status);
+      const res = await fetch(`/api/recommendations?${params}`);
+      if (!res.ok) throw new Error();
       const data = await res.json();
-      if (seq !== recState.reqSeq) return;
-      recState.lastData = data;
-      renderRecommendationsAll(data);
+      if (seq !== recState.request) return;
+      recState.data = data;
+      if (data.scope === "general" && data.languages) {
+        recState.catalogLanguages = data.languages;
+        languageOptions(data.languages);
+      }
+      $("#pick-catalog-count").textContent = fmt(data.catalog_total);
+      if (data.genres?.length) setOptions("pick-genre", data.genres, "Cualquier temática");
+      $("#pick-count").textContent = count && data.total_candidates ?
+        `${fmt(data.total_candidates)} ${data.total_candidates === 1 ? "resultado" : "resultados"}` : "";
+      renderPicks();
     } catch (_) {
-      if (seq !== recState.reqSeq) return;
-      const grid = $("#pick-results");
-      if (grid) grid.innerHTML = `<div class="muted">No se pudieron calcular las recomendaciones ahora mismo.</div>`;
-    }
-  }
-
-  function renderRecommendationsAll(data) {
-    const profile = data.profile || {};
-    const modeInfo = (data.modes || {})[data.mode] || {};
-    const descEl = $("#pick-mode-desc");
-    if (descEl) descEl.textContent = modeInfo.description || "";
-
-    const countEl = $("#pick-count");
-    if (countEl) {
-      const favLabel = profile.favorites_source === "goodreads_shelf"
-        ? `${profile.favorites_count} favoritos en Goodreads`
-        : `${profile.favorites_count} libros mejor valorados`;
-      const dupNote = data.excluded_duplicates
-        ? ` · ${data.excluded_duplicates} ya leído${data.excluded_duplicates === 1 ? "" : "s"} omitido${data.excluded_duplicates === 1 ? "" : "s"}`
-        : "";
-      countEl.textContent = `${data.total_candidates} candidatos en tu TBR · perfil basado en ${favLabel} y tus lecturas recientes${dupNote}`;
-    }
-
-    renderContextPanel(profile);
-
-    const items = data.items || [];
-    if (recState.heroIndex >= items.length) recState.heroIndex = 0;
-    const heroItem = items[recState.heroIndex] || null;
-    renderHeroSpotlight(heroItem, items.length, false);
-
-    renderCuratedAngles(data);
-    renderRecommendationGrid(data);
-  }
-
-  function renderContextPanel(profile) {
-    const panel = $("#rec-context-panel");
-    if (!panel) return;
-    const insights = profile.insights || [];
-    const favBooks = profile.favorites_books || [];
-    const favMoods = profile.top_favorite_moods || [];
-    const droughts = profile.drought_genres || [];
-
-    if (!insights.length && !favBooks.length) {
-      panel.classList.add("hidden");
-      return;
-    }
-
-    const favTitle = profile.favorites_source === "goodreads_shelf"
-      ? `Base: ${profile.favorites_count} favoritos de Goodreads`
-      : `Base: ${profile.favorites_count} títulos mejor puntuados`;
-
-    const insightChipsHtml = insights.map(ins => {
-      const kindCls = ins.kind === "saturation" || ins.kind === "slump"
-        ? "is-warm"
-        : (ins.kind === "drought" || ins.kind === "nonfiction_gap" ? "is-positive" : "");
-      return `
-        <div class="rec-insight-item ${kindCls}">
-          <div class="rec-insight-title">${esc(ins.title)}</div>
-          <div class="rec-insight-detail">${esc(ins.detail)}</div>
-        </div>
-      `;
-    }).join("");
-
-    const droughtQuickHtml = droughts.length ? `
-      <div class="rec-quick-row">
-        <span class="muted text-xs">Filtrar género en pausa:</span>
-        ${droughts.slice(0, 4).map(d => `
-          <button type="button" class="rec-quick-chip" data-pick-genre="${esc(d.genre)}">${esc(d.genre)} <span class="mono">(${d.tbr_count})</span></button>
-        `).join("")}
-      </div>
-    ` : "";
-
-    const favDrawerHtml = favBooks.length ? `
-      <div class="rec-fav-drawer ${recState.showFavoritesDrawer ? "" : "hidden"}" id="rec-fav-drawer">
-        <div class="rec-fav-strip">
-          ${favBooks.map(fb => `
-            <button type="button" class="rec-fav-chip" data-open-book="${esc(fb.id)}" title="${esc(fb.title)} — ${esc(fb.author)}">
-              <span class="rec-fav-chip-title">${esc(fb.title)}</span>
-              <span class="rec-fav-chip-sub">${esc(fb.author)}</span>
-            </button>
-          `).join("")}
-        </div>
-        <div class="muted text-xs mt-8">Puedes añadir o quitar la etiqueta <span class="mono">favoritos</span> en Goodreads o desde la ficha de cualquier libro leído.</div>
-      </div>
-    ` : "";
-
-    panel.classList.remove("hidden");
-    panel.innerHTML = `
-      <div class="rec-context-top">
-        <div class="rec-fav-summary">
-          <div class="rec-fav-head">
-            <span class="rec-fav-badge">${ICONS.starFill}<span>${esc(favTitle)}</span></span>
-            ${favMoods.length ? `<span class="rec-fav-dna">ADN: ${favMoods.slice(0, 5).map(m => `<span class="tag-mood">${esc(m.label)}</span>`).join("")}</span>` : ""}
-          </div>
-          ${favBooks.length ? `<button type="button" class="text-btn text-xs" id="btn-toggle-fav-drawer">${recState.showFavoritesDrawer ? "Ocultar favoritos" : "Ver libros base"}</button>` : ""}
-        </div>
-        ${favDrawerHtml}
-      </div>
-      ${insights.length ? `<div class="rec-insights-grid">${insightChipsHtml}</div>` : ""}
-      ${droughtQuickHtml}
-    `;
-
-    $("#btn-toggle-fav-drawer")?.addEventListener("click", () => {
-      recState.showFavoritesDrawer = !recState.showFavoritesDrawer;
-      $("#rec-fav-drawer")?.classList.toggle("hidden", !recState.showFavoritesDrawer);
-      const b = $("#btn-toggle-fav-drawer");
-      if (b) b.textContent = recState.showFavoritesDrawer ? "Ocultar favoritos" : "Ver libros base";
-    });
-
-    panel.querySelectorAll("[data-open-book]").forEach(el => {
-      el.addEventListener("click", () => ctx.openBook(el.dataset.openBook));
-    });
-
-    panel.querySelectorAll("[data-pick-genre]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const gSel = $("#pick-genre");
-        if (gSel) {
-          gSel.value = btn.dataset.pickGenre;
-          recState.heroIndex = 0;
-          recState.visibleCount = 18;
-          recState.rouletteActive = false;
-          fetchAndRenderRecommendations();
-        }
-      });
-    });
-  }
-
-  function renderHeroSpotlight(item, totalCount, isRoulette) {
-    const spotEl = $("#pick-spotlight");
-    if (!spotEl) return;
-    if (!item) {
-      spotEl.classList.add("hidden");
-      return;
-    }
-
-    const cover = item.cover_path
-      ? `<img src="${esc(ctx.buildCoverSrc(item.cover_path, item.id))}" alt="${esc(item.title)}" data-cover-fallback="1" data-author="${esc(item.author || "")}" />`
-      : `<div class="cover-fallback"><div class="cover-fallback-title">${esc(item.title)}</div><div class="cover-fallback-author">${esc(item.author || "")}</div></div>`;
-
-    const hrsText = item.est_hours != null ? `≈ ${item.est_hours} h a tu ritmo` : "";
-    const metaParts = [
-      item.author,
-      item.primary_genre,
-      item.pages ? `${item.pages} págs.${hrsText ? ` (${hrsText})` : ""}` : "",
-      langLabel(item.language || "es"),
-      item.original_pub_year ? String(item.original_pub_year) : "",
-    ].filter(Boolean);
-
-    const extBits = [];
-    if (item.hc_rating) extBits.push(`HC ${item.hc_rating}${item.hc_ratings_count ? ` (${item.hc_ratings_count})` : ""}`);
-    else if (item.ext_rating) extBits.push(`Consenso ${item.ext_rating}`);
-    if (item.date_added) extBits.push(`en TBR desde ${item.date_added.slice(0, 7)}`);
-
-    const bd = item.breakdown || {};
-    const bars = [
-      { lbl: "ADN Favoritos", val: bd.favorites_dna ?? 0 },
-      { lbl: "Momento lector", val: bd.recent_balance ?? 0 },
-      { lbl: "Historial y gusto", val: bd.personal_taste ?? 0 },
-      { lbl: "Consenso y TBR", val: bd.quality_readiness ?? 0 },
-    ];
-
-    const reasonsHtml = (item.reasons || []).map(r => `
-      <li class="rec-reason-li">
-        <span class="rec-reason-dot kind-${esc(r.kind || "taste")}"></span>
-        <span>${esc(r.text)}</span>
-      </li>
-    `).join("");
-
-    const cautionsHtml = (item.cautions || []).length ? `
-      <div class="rec-cautions">
-        ${item.cautions.map(c => `<span class="rec-caution-pill">Nota: ${esc(c)}</span>`).join("")}
-      </div>
-    ` : "";
-
-    const anchorsHtml = (item.similar_favorites || []).length ? `
-      <div class="rec-anchors">
-        <span class="muted text-xs">Puente con tus favoritos:</span>
-        ${item.similar_favorites.map(a => `<button type="button" class="hl-book-link rec-anchor-link" data-open-book="${esc(a.id)}">${esc(a.title)}</button>`).join('<span class="muted">·</span>')}
-      </div>
-    ` : "";
-
-    const kicker = isRoulette
-      ? `Elección ponderada`
-      : (recState.heroIndex === 0 ? `Recomendación principal` : `Propuesta #${recState.heroIndex + 1}`);
-
-    const writable = ctx.canWrite();
-
-    spotEl.classList.remove("hidden");
-    spotEl.innerHTML = `
-      <div class="spotlight-inner rec-hero-inner">
-        <div class="spotlight-cover" data-open-book="${esc(item.id)}" role="button" tabindex="0">${cover}</div>
-        <div class="rec-hero-body">
-          <div class="rec-hero-kicker-row">
-            <span class="section-label">${esc(kicker)}</span>
-            <span class="rec-score-pill" title="Puntuación compuesta sobre 100 según tu perfil">${Math.round(item.score)} % afinidad</span>
-            ${item.owned_ready ? `<span class="rec-ready-pill">En tu colección</span>` : ""}
-          </div>
-          <h3 class="spotlight-title rec-hero-title" data-open-book="${esc(item.id)}">${esc(item.title)}</h3>
-          <div class="muted text-sm mb-12">${esc(metaParts.join(" · "))}</div>
-
-          <ul class="rec-reasons-list">${reasonsHtml}</ul>
-          ${cautionsHtml}
-          ${anchorsHtml}
-
-          <div class="rec-breakdown-grid">
-            ${bars.map(b => `
-              <div class="rec-bd-item">
-                <div class="rec-bd-head"><span>${esc(b.lbl)}</span><span class="mono">${b.val}</span></div>
-                <div class="rec-bd-track"><div class="rec-bd-fill" style="width:${Math.max(4, Math.min(100, b.val))}%"></div></div>
-              </div>
-            `).join("")}
-          </div>
-
-          <div class="rec-hero-actions">
-            <button type="button" class="btn-primary btn-sm" id="btn-spot-open">Abrir ficha</button>
-            ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-spot-start">Empezar a leer</button>` : ""}
-            ${totalCount > 1 ? `<button type="button" class="btn-ghost btn-sm" id="btn-spot-next">Siguiente propuesta</button>` : ""}
-            <button type="button" class="btn-ghost btn-sm" id="btn-spot-dismiss" title="Ocultar temporalmente durante esta sesión">Hoy no</button>
-            ${extBits.length ? `<span class="muted mono text-xs rec-hero-ext">${esc(extBits.join(" · "))}</span>` : ""}
-          </div>
-        </div>
-      </div>
-    `;
-
-    spotEl.querySelectorAll("[data-open-book]").forEach(el => {
-      el.addEventListener("click", () => ctx.openBook(el.dataset.openBook));
-    });
-    $("#btn-spot-open")?.addEventListener("click", () => ctx.openBook(item.id));
-    $("#btn-spot-next")?.addEventListener("click", () => {
-      const items = recState.lastData?.items || [];
-      if (!items.length) return;
-      recState.rouletteActive = false;
-      recState.heroIndex = (recState.heroIndex + 1) % Math.min(items.length, 15);
-      renderHeroSpotlight(items[recState.heroIndex], items.length, false);
-    });
-    $("#btn-spot-dismiss")?.addEventListener("click", () => {
-      recState.dismissed.add(item.id);
-      recState.heroIndex = 0;
-      recState.rouletteActive = false;
-      ctx.showToast(`«${item.title}» descartado por hoy`);
-      fetchAndRenderRecommendations();
-    });
-    $("#btn-spot-start")?.addEventListener("click", async () => {
-      const btn = $("#btn-spot-start");
-      if (!btn) return;
-      btn.disabled = true;
-      btn.textContent = "Guardando…";
-      const todayIso = new Date().toISOString().slice(0, 10);
-      try {
-        const r = await fetch(`/api/books/${encodeURIComponent(item.id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ shelf: "currently-reading", date_started: todayIso }),
-        });
-        if (r.ok) {
-          ctx.showToast(`«${item.title}» pasado a Leyendo ahora`);
-          await ctx.reloadLibrary();
-        } else {
-          ctx.showToast("No se pudo actualizar el estado del libro");
-          btn.disabled = false;
-          btn.textContent = "Empezar a leer";
-        }
-      } catch (_) {
-        ctx.showToast("Error de red al actualizar");
-        btn.disabled = false;
-        btn.textContent = "Empezar a leer";
-      }
-    });
-  }
-
-  function pickWeightedRoulette() {
-    const items = recState.lastData?.items || [];
-    if (!items.length) {
-      ctx.showToast("No hay candidatos con los filtros actuales");
-      return;
-    }
-    const pool = items.slice(0, Math.min(24, items.length));
-    const currentId = items[recState.heroIndex]?.id;
-    const filteredPool = pool.length > 1 ? pool.filter(x => x.id !== currentId) : pool;
-    const weights = filteredPool.map(x => Math.pow(Math.max(10, x.score), 3));
-    const totalW = weights.reduce((a, b) => a + b, 0);
-    let rnd = Math.random() * totalW;
-    let chosen = filteredPool[0];
-    for (let i = 0; i < filteredPool.length; i++) {
-      rnd -= weights[i];
-      if (rnd <= 0) {
-        chosen = filteredPool[i];
-        break;
+      if (seq !== recState.request) return;
+      $("#pick-count").textContent = "";
+      $("#btn-pick-more").classList.add("hidden");
+      target.innerHTML = '<div class="recommend-empty">No se pudieron cargar las recomendaciones. <button type="button" class="text-btn" data-action="retry">Reintentar</button></div>';
+    } finally {
+      clearTimeout(loading);
+      if (seq === recState.request) {
+        target.removeAttribute("aria-busy");
+        $("#btn-pick-more").disabled = false;
       }
     }
-    recState.rouletteActive = true;
-    const idx = items.findIndex(x => x.id === chosen.id);
-    if (idx >= 0) recState.heroIndex = idx;
-    renderHeroSpotlight(chosen, items.length, true);
-    $("#pick-spotlight")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  function renderCuratedAngles(data) {
-    const wrap = $("#rec-angles-wrap");
-    const grid = $("#rec-angles-grid");
-    if (!wrap || !grid) return;
-    const angles = data.curated_angles || [];
-    if (!angles.length || hasActiveDiscoverFilters()) {
-      wrap.classList.add("hidden");
-      return;
-    }
-    wrap.classList.remove("hidden");
-    grid.innerHTML = angles.map(a => {
-      const it = a.item;
-      const cover = it.cover_path
-        ? `<img src="${esc(ctx.buildCoverSrc(it.cover_path, it.id))}" alt="${esc(it.title)}" loading="lazy" data-cover-fallback="1" data-author="${esc(it.author || "")}" />`
-        : `<div class="cover-fallback"><div class="cover-fallback-title text-xs">${esc(it.title)}</div></div>`;
-      const topReason = (it.reasons && it.reasons[0]) ? it.reasons[0].text : a.subtitle;
-      return `
-        <div class="rec-angle-card" data-book="${esc(it.id)}" tabindex="0">
-          <div class="rec-angle-top">
-            <span class="rec-angle-kicker">${esc(a.label)}</span>
-            <span class="rec-score-mini mono">${Math.round(it.score)}%</span>
-          </div>
-          <div class="rec-angle-main">
-            <div class="rec-mini-cover">${cover}</div>
-            <div class="rec-angle-info">
-              <div class="rec-angle-title">${esc(it.title)}</div>
-              <div class="muted text-xs">${esc(it.author)}</div>
-              <div class="muted mono text-xs mt-4">${esc(it.primary_genre || "")}${it.pages ? ` · ${it.pages} p.` : ""}</div>
-            </div>
-          </div>
-          <div class="rec-angle-reason">${esc(topReason)}</div>
-        </div>
-      `;
-    }).join("");
-
-    grid.querySelectorAll(".rec-angle-card").forEach(el => {
-      el.addEventListener("click", () => ctx.openBook(el.dataset.book));
-      el.addEventListener("keydown", e => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          ctx.openBook(el.dataset.book);
-        }
-      });
-    });
+  function reasonFor(b) {
+    const reasons = b.reasons || [];
+    const key = { rescue: "vintage", quick_read: "pace", change_pace: "contrast", safe_bet: "author" }[$("#pick-mode").value];
+    const reason = reasons.find(r => key && r.kind === key) || reasons.find(r => !/sin clasificar|ADN|Hardcover|\bTBR\b/i.test(r.text));
+    if (reason) return reason.text;
+    return b.date_added && !Number.isNaN(Date.parse(b.date_added + "T12:00:00")) ? "En tu lista desde " + new Intl.DateTimeFormat("es", {
+      month: "long", year: "numeric",
+    }).format(new Date(b.date_added + "T12:00:00")) + "." : "";
   }
 
-  function renderRecommendationGrid(data) {
+  function facts(b) {
+    return [b.graphic_novel ? "Novela gráfica" : b.primary_genre, b.pages ? `${fmt(b.pages)}\u00a0págs.` : "", b.original_pub_year || b.year_published,
+      b.ext_rating ? "★\u00a0" + fmt(b.ext_rating) : ""].filter(Boolean).map(esc).join(" · ");
+  }
+
+  function pickButtons(b, primary) {
+    const save = b.is_external && ctx.canWrite();
+    const purpose = b.is_external ? "Ver detalles" : "Abrir ficha";
+    if (!primary) return save ?
+      `<button type="button" class="pick-save" data-action="save" aria-label="Añadir ${esc(b.title)} a pendientes" title="Añadir a mis pendientes">+</button>` : "";
+    return `<div class="pick-actions">
+      <button type="button" class="btn-primary btn-sm" data-action="${save ? "save" : "open"}">${save ? "+ A pendientes" : purpose}</button>
+      <button type="button" class="btn-secondary btn-sm" data-action="similar">Similares</button>
+      <button type="button" class="text-btn" data-action="dismiss" title="Ocultar durante esta sesión">Descartar</button>
+    </div>`;
+  }
+
+  function pickRow(b, large = false) {
+    const reason = reasonFor(b);
+    return `<article class="pick-row${large ? " pick-lead" : ""}" data-id="${esc(b.id)}">
+      <button type="button" class="pick-cover" data-action="open" aria-label="Ver ${esc(b.title)}">${ctx.buildCoverImgHtml(b, { lazy: !large })}</button>
+      <div class="pick-info">
+        <h2><button type="button" data-action="open">${esc(b.title)}</button></h2>
+        <span class="pick-author">${esc(b.author)}</span>
+        ${large && facts(b) ? `<div class="pick-info-line">${facts(b)}</div>` : ""}
+        <p>${esc(reason || facts(b))}</p>
+        ${large ? pickButtons(b, true) : ""}
+      </div>
+      ${large ? "" : pickButtons(b, false)}
+    </article>`;
+  }
+
+  function renderPicks() {
+    const data = recState.data;
+    const list = data.items.slice(0, recState.visible);
     const grid = $("#pick-results");
-    const moreBtn = $("#btn-pick-more");
-    if (!grid) return;
+    $("#btn-pick-roulette").disabled = list.length < 2;
+    $("#btn-pick-more").classList.toggle("hidden", list.length >= Math.min(data.total_candidates, 200));
+    if (!list.length) {
+      const emptyQueue = data.scope === "to-read" && !data.total_tbr;
+      const onlyDups = data.scope === "to-read" && data.excluded_duplicates === data.total_tbr;
+      grid.innerHTML = `<div class="recommend-empty">
+        <h2>${emptyQueue ? "Tu lista de pendientes está vacía" : onlyDups ? "Ya has leído estos títulos" : "No hay coincidencias"}</h2>
+        ${emptyQueue || onlyDups ? '<button type="button" class="btn-secondary" data-action="general">Explorar el catálogo</button>' :
+         '<button type="button" class="text-btn" data-action="clear">Ver todos los libros</button>'}
+      </div>`;
+      return;
+    }
+    grid.innerHTML = `<div class="pick-front">
+      ${pickRow(list[0], true)}
+      ${list.length > 1 ? `<div class="pick-alternatives">${list.slice(1, 3).map(b => pickRow(b)).join("")}</div>` : ""}
+    </div>
+    ${list.length > 3 ? `<div class="pick-list">${list.slice(3).map(b => pickRow(b)).join("")}</div>` : ""}`;
+  }
 
-    const items = data.items || [];
-    const shown = items.slice(0, recState.visibleCount);
-
-    grid.innerHTML = shown.map((b, idx) => {
-      const hrs = b.est_hours != null ? `${b.est_hours} h` : "—";
-      const extR = b.ext_rating != null ? b.ext_rating.toFixed(2) : "—";
-      const topReason = (b.reasons && b.reasons[0]) ? b.reasons[0].text : "";
-      const cover = b.cover_path
-        ? `<img src="${esc(ctx.buildCoverSrc(b.cover_path, b.id))}" alt="${esc(b.title)}" loading="lazy" data-cover-fallback="1" data-author="${esc(b.author || "")}" />`
-        : `<div class="cover-fallback"><div class="cover-fallback-title text-xs">${esc(b.title)}</div></div>`;
-      return `
-        <div class="tbr-mini rec-card" data-book="${esc(b.id)}" tabindex="0">
-          <div class="rec-card-top">
-            <div class="rec-mini-cover">${cover}</div>
-            <div class="rec-card-head">
-              <div class="rec-card-badges">
-                <span class="rec-rank-num mono">#${idx + 1}</span>
-                <span class="rec-score-mini mono">${Math.round(b.score)}%</span>
-                ${b.primary_badge ? `<span class="rec-badge-pill">${esc(b.primary_badge)}</span>` : ""}
-              </div>
-              <div class="tbr-mini-title">${esc(b.title)}</div>
-              <div class="muted text-xs">${esc(b.author)}</div>
-            </div>
-            <button type="button" class="rec-card-dismiss" data-dismiss="${esc(b.id)}" data-title="${esc(b.title)}" title="Descartar por hoy" aria-label="Descartar ${esc(b.title)}">${ICONS.close}</button>
-          </div>
-          ${topReason ? `<div class="rec-card-reason">${esc(topReason)}</div>` : ""}
-          <div class="tbr-mini-meta">
-            <span>${esc(b.primary_genre || "Sin género")}</span>
-            <span>${b.pages ? `${b.pages} p. (≈ ${hrs})` : "?"}</span>
-            <span>Nota ${extR}</span>
-            <span>${esc(langLabel(b.language || "es"))}</span>
-          </div>
-          ${(b.hc_moods && b.hc_moods.length) ? `<div class="row-actions mt-8">${b.hc_moods.slice(0, 3).map(m => `<span class="tag-mood">${esc(m)}</span>`).join("")}</div>` : ""}
+  function suggestion(b) {
+    const url = b.goodreads_id ? "https://www.goodreads.com/book/show/" + encodeURIComponent(b.goodreads_id) :
+      "https://www.goodreads.com/search?q=" + encodeURIComponent(b.title + " " + b.author);
+    $("#suggestion-title").textContent = b.title;
+    $("#suggestion-body").innerHTML = `<div data-id="${esc(b.id)}">
+      <div class="suggestion-detail">
+        <div class="pick-cover">${ctx.buildCoverImgHtml(b)}</div>
+        <div>
+          <strong>${esc(b.author)}</strong>
+          ${b.original_title && b.original_title !== b.title ? `<p><em>${esc(b.original_title)}</em></p>` : ""}
+          ${b.series_name ? `<p>${esc(b.series_name)}${b.series_position ? " · " + esc(b.series_position) : ""}</p>` : ""}
+          <p>${facts(b)}</p>
+          <a class="text-btn" target="_blank" rel="noopener noreferrer" href="${esc(url)}">Ver en Goodreads ↗</a>
         </div>
-      `;
-    }).join("") || `<div class="muted">Ningún libro pendiente cumple todos esos filtros</div>`;
+      </div>
+      <p>${esc(reasonFor(b))}</p>
+      ${b.synopsis ? `<p>${esc(b.synopsis)}</p>` : ""}
+      <div class="pick-actions">
+        ${ctx.canWrite() ? '<button type="button" class="btn-primary btn-sm" data-action="save">+ A pendientes</button>' : ""}
+        <button type="button" class="btn-secondary btn-sm" data-action="similar">Similares</button>
+        <button type="button" class="text-btn" data-action="map">Ver mapa</button>
+        <button type="button" class="text-btn" data-action="dismiss">Descartar</button>
+      </div>
+    </div>`;
+    $("#book-suggestion").showModal();
+  }
 
-    grid.querySelectorAll(".rec-card").forEach(el => {
-      el.addEventListener("click", e => {
-        if (e.target.closest(".rec-card-dismiss")) return;
-        ctx.openBook(el.dataset.book);
-      });
-      el.addEventListener("keydown", e => {
-        if ((e.key === "Enter" || e.key === " ") && !e.target.closest(".rec-card-dismiss")) {
-          e.preventDefault();
-          ctx.openBook(el.dataset.book);
-        }
-      });
-    });
-
-    grid.querySelectorAll(".rec-card-dismiss").forEach(btn => {
-      btn.addEventListener("click", e => {
-        e.stopPropagation();
-        recState.dismissed.add(btn.dataset.dismiss);
-        ctx.showToast(`«${btn.dataset.title}» descartado por hoy`);
-        fetchAndRenderRecommendations();
-      });
-    });
-
-    if (moreBtn) {
-      const rem = items.length - shown.length;
-      moreBtn.classList.toggle("hidden", rem <= 0);
-      if (rem > 0) moreBtn.textContent = `Ver más candidatos (${rem} restantes)`;
+  function recommendationAction(e) {
+    const button = e.target.closest("[data-action]");
+    if (!button) return;
+    const action = button.dataset.action;
+    if (action === "general") return selectSource("general");
+    if (action === "retry") return fetchRecommendations();
+    if (action === "clear") {
+      clearRecommendations();
+      recState.dismissed.clear();
+      return fetchRecommendations();
+    }
+    const b = recState.data?.items.find(b => b.id === button.closest("[data-id]")?.dataset.id);
+    if (!b) return;
+    if ($("#book-suggestion").open) $("#book-suggestion").close();
+    if (action === "open") return b.is_external ? suggestion(b) : ctx.openBook(b.id);
+    if (action === "save") return window.BookDive.addCatalogBookToTbr(b.id, button);
+    if (action === "map") return window.BookDive.openNeighbors(b.id);
+    if (action === "similar") return window.BookDive.addSeedAndOpen(b);
+    if (action === "dismiss") {
+      recState.dismissed.add(b.id);
+      fetchRecommendations();
     }
   }
+
 
   function renderSeriesGrid() {
     const grid = $("#series-grid");
     if (!grid) return;
     const series = ctx.getAnalytics().series || [];
-    $("#series-count").textContent = `${series.length} sagas detectadas`;
+    $("#series-heading").classList.toggle("hidden", !series.length);
+    grid.classList.toggle("hidden", !series.length);
+    $("#series-count").textContent = fmt(series.length);
 
     grid.innerHTML = series.map(s => {
       const trendPts = s.books.filter(b => b.decimal_rating).map(b => `#${b.num}: ${b.decimal_rating}`).join(" → ");
@@ -3325,78 +3188,18 @@ window.MiLibrotecaFeatures = (function () {
               : `<div class="series-next"><span class="series-complete">${ICONS.check}<span>Saga al día</span></span></div>`}
         </div>
       `;
-    }).join("") || `<div class="muted">No se detectaron sagas</div>`;
+    }).join("");
 
     grid.querySelectorAll("[data-book]").forEach(el => el.addEventListener("click", () => ctx.openBook(el.dataset.book)));
   }
 
   /* =========================================================================
-     7. TEMPORAL ANALYTICS: WRAPPED + MONTHLY COVER TIMELINE + PARALLEL GANTT
+     7. TEMPORAL ANALYTICS: MONTHLY COVER TIMELINE + PARALLEL GANTT
      ========================================================================= */
   function renderTemporalStats(analytics) {
     const T = themeTokens();
-    renderWrapped(analytics.wrapped || { years: [], by_year: {} });
-    renderMonthlyTimeline(analytics.monthly_timeline || { years: [], by_year: {} });
+    if (analytics.monthly_timeline?.years?.length) renderMonthlyTimeline(analytics.monthly_timeline);
     renderGanttReads(analytics.gantt_reads || [], T);
-  }
-
-  function renderWrapped(wrapped) {
-    const sel = $("#wrapped-year-select");
-    const box = $("#wrapped-body");
-    if (!sel || !box) return;
-    const years = wrapped.years || [];
-    if (!years.length) {
-      box.innerHTML = `<div class="muted">Sin libros con fecha de lectura</div>`;
-      return;
-    }
-    const prev = sel.value;
-    sel.innerHTML = years.map(y => `<option value="${y}">${y}</option>`).join("");
-    sel.value = years.includes(prev) ? prev : (years.includes("2026") && (wrapped.by_year["2026"]?.books_count >= 5) ? "2026" : years[0]);
-
-    function draw(yr) {
-      const w = wrapped.by_year[yr];
-      if (!w) return;
-      const yoy = w.prev_year_count
-        ? `${w.books_count >= w.prev_year_count ? "+" : ""}${w.books_count - w.prev_year_count} vs. ${Number(yr) - 1}`
-        : "Primer año registrado";
-
-      box.innerHTML = `
-        <div class="wrapped-kpis">
-          <div class="wkpi"><span class="m-lbl">Libros en ${yr}</span><span class="m-val is-accent">${w.books_count}</span><span class="m-sub">${yoy}</span></div>
-          <div class="wkpi"><span class="m-lbl">Páginas</span><span class="m-val">${w.total_pages.toLocaleString("es-ES")}</span><span class="m-sub">Media ${w.avg_pages} p.</span></div>
-          <div class="wkpi"><span class="m-lbl">Nota media</span><span class="m-val">${w.avg_rating || "—"}</span><span class="m-sub">${w.top_genre || "—"}</span></div>
-          <div class="wkpi"><span class="m-lbl">Subrayados / Kobo</span><span class="m-val">${w.highlights_created.toLocaleString("es-ES")}</span><span class="m-sub">${w.kobo_hours ? w.kobo_hours + " h en Kobo" : "Tono: " + (w.top_mood || "—")}</span></div>
-        </div>
-        <div class="wrapped-grid">
-          <div>
-            <div class="section-label mb-12">Podio de ${yr}</div>
-            <div class="wrapped-podium">
-              ${(w.top_books || []).map((b, i) => `
-                <div class="podium-card" data-book="${esc(b.id)}" tabindex="0">
-                  <div class="podium-cover">
-                    ${b.cover_path ? `<img src="${esc(ctx.buildCoverSrc(b.cover_path, b.id))}" alt="${esc(b.title)}" data-cover-fallback="1" data-author="${esc(b.author || "")}" />` : `<div class="cover-fallback"><div class="cover-fallback-title text-xs">${esc(b.title)}</div></div>`}
-                    <span class="podium-rank">#${i + 1}</span>
-                  </div>
-                  <div class="podium-title">${esc(b.title)}</div>
-                  <div class="muted mono text-xs">${b.decimal_rating} — ${esc(b.author)}</div>
-                </div>
-              `).join("")}
-            </div>
-          </div>
-          <div class="wrapped-extremes">
-            <div class="section-label mb-12">Récords del año</div>
-            ${w.longest_book ? `<div class="ext-row" data-book="${esc(w.longest_book.id)}" tabindex="0"><span class="muted">Más extenso</span><span class="ext-row-title truncate">${esc(w.longest_book.title)}</span><span class="ext-row-val">${w.longest_book.pages} p.</span></div>` : ""}
-            ${w.shortest_book ? `<div class="ext-row" data-book="${esc(w.shortest_book.id)}" tabindex="0"><span class="muted">Más breve</span><span class="ext-row-title truncate">${esc(w.shortest_book.title)}</span><span class="ext-row-val">${w.shortest_book.pages} p.</span></div>` : ""}
-            ${w.most_highlighted ? `<div class="ext-row" data-book="${esc(w.most_highlighted.id)}" tabindex="0"><span class="muted">Más subrayado</span><span class="ext-row-title truncate">${esc(w.most_highlighted.title)}</span><span class="ext-row-val">${w.most_highlighted.highlight_count} citas</span></div>` : ""}
-            ${w.lowest_books && w.lowest_books[0] ? `<div class="ext-row" data-book="${esc(w.lowest_books[0].id)}" tabindex="0"><span class="muted">Más flojo</span><span class="ext-row-title truncate">${esc(w.lowest_books[0].title)}</span><span class="ext-row-val is-neg">${w.lowest_books[0].decimal_rating}</span></div>` : ""}
-          </div>
-        </div>
-      `;
-      box.querySelectorAll("[data-book]").forEach(el => el.addEventListener("click", () => ctx.openBook(el.dataset.book)));
-    }
-
-    sel.onchange = () => draw(sel.value);
-    draw(sel.value);
   }
 
   function renderMonthlyTimeline(timeline) {
@@ -3443,16 +3246,10 @@ window.MiLibrotecaFeatures = (function () {
         if (info.total_pages > 0) {
           parts.push(`${info.total_pages.toLocaleString("es-ES")} págs.`);
         }
-        if (info.best_month) {
-          const bmName = MONTH_NAMES[info.best_month.month - 1].toLowerCase();
-          const bmLbl = info.best_month.books_count === 1 ? "libro" : "libros";
-          const bmPages = info.best_month.pages ? `, ${info.best_month.pages.toLocaleString("es-ES")} págs.` : "";
-          parts.push(`Mes pico: ${bmName} (${info.best_month.books_count} ${bmLbl}${bmPages})`);
-        }
         statsEl.textContent = parts.join(" · ");
       }
 
-      const months = info.months || [];
+      const months = (info.months || []).filter(m => m.books_count);
       const maxPages = Math.max(0, ...months.map(m => m.pages || 0));
       const maxBooks = Math.max(1, ...months.map(m => m.books_count || 0));
 
@@ -3460,20 +3257,12 @@ window.MiLibrotecaFeatures = (function () {
         <div class="mt-grid">
           ${months.map(m => {
             const mName = MONTH_NAMES[m.month - 1] || `Mes ${m.month}`;
-            const isEmpty = !m.books_count;
             const ratio = maxPages > 0 ? (m.pages || 0) / maxPages : (m.books_count || 0) / maxBooks;
-            const barPct = isEmpty ? 0 : Math.max(6, Math.round(ratio * 100));
+            const barPct = Math.max(6, Math.round(ratio * 100));
             const countLbl = m.books_count === 1 ? "1 libro" : `${m.books_count} libros`;
-            const metaBits = [];
-            if (!isEmpty) {
-              metaBits.push(`<span class="mt-count">${countLbl}</span>`);
-              if (m.pages > 0) metaBits.push(`${m.pages.toLocaleString("es-ES")} p.`);
-              if (m.avg_rating != null) metaBits.push(`media ${m.avg_rating}`);
-            }
-
-            const coversHtml = isEmpty
-              ? `<div class="mt-empty">Sin lecturas terminadas</div>`
-              : `<div class="mt-covers">
+            const metaBits = [`<span class="mt-count">${countLbl}</span>`];
+            if (m.pages > 0) metaBits.push(`${m.pages.toLocaleString("es-ES")} p.`);
+            const coversHtml = `<div class="mt-covers">
                   ${m.books.map(b => {
                     const rating = b.decimal_rating ?? (b.my_rating > 0 ? b.my_rating : null);
                     const dateTxt = formatShortDate(b.date_read);
@@ -3491,9 +3280,7 @@ window.MiLibrotecaFeatures = (function () {
                         data-tip-meta="${esc(tipMeta)}"
                         aria-label="${esc(ariaText)}">
                         <span class="mt-cover">
-                          ${b.cover_path
-                            ? `<img src="${esc(ctx.buildCoverSrc(b.cover_path, b.id))}" alt="" loading="lazy" data-cover-fallback="1" data-author="${esc(b.author || "")}" />`
-                            : `<span class="cover-fallback"><span class="cover-fallback-title mt-fallback-title">${esc(b.title)}</span></span>`}
+                          ${ctx.buildCoverImgHtml(b, { lazy: true })}
                           ${rating != null ? `<span class="mt-rating">${esc(rating)}</span>` : ""}
                         </span>
                       </button>
@@ -3502,10 +3289,10 @@ window.MiLibrotecaFeatures = (function () {
                 </div>`;
 
             return `
-              <div class="mt-month${isEmpty ? " is-empty" : ""}">
+              <div class="mt-month">
                 <div class="mt-month-head">
                   <span class="mt-month-name">${esc(mName)}</span>
-                  <span class="mt-month-meta">${isEmpty ? "—" : metaBits.join(" · ")}</span>
+                  <span class="mt-month-meta">${metaBits.join(" · ")}</span>
                 </div>
                 <div class="mt-bar" aria-hidden="true">
                   <span class="mt-bar-fill" style="width:${barPct}%"></span>
@@ -3574,6 +3361,8 @@ window.MiLibrotecaFeatures = (function () {
     const sub = $("#gantt-sub");
     if (!div || typeof echarts === "undefined") return;
     if (!gantt.length) {
+      ganttChart?.dispose();
+      ganttChart = null;
       if (sub) sub.textContent = "Sin libros con fecha de inicio y fin registradas";
       return;
     }
@@ -3595,7 +3384,7 @@ window.MiLibrotecaFeatures = (function () {
         textStyle: { color: T.text, fontSize: 12 },
         formatter: p => {
           const it = items[p.dataIndex];
-          return `<strong>${esc(it.title)}</strong><br/>${esc(it.author)}<br/>${it.start} → ${it.end} (<b>${it.duration_days} días</b>)<br/>${esc(it.platform)}${it.decimal_rating ? `, nota ${it.decimal_rating}` : ""}`;
+          return `<strong>${esc(it.title)}</strong><br/>${esc(it.author)}<br/>${esc(it.start)} → ${esc(it.end)} (<b>${it.duration_days} días</b>)<br/>${esc(it.platform)}${it.decimal_rating ? `, nota ${it.decimal_rating}` : ""}`;
         },
       },
       grid: { left: isMobile ? 112 : 176, right: isMobile ? 12 : 20, top: 12, bottom: 28 },
@@ -3631,6 +3420,13 @@ window.MiLibrotecaFeatures = (function () {
     try { ganttChart?.resize(); } catch (_) {}
   }
 
+  function disposeTemporal() {
+    if (ganttChart) {
+      try { ganttChart.dispose(); } catch (_) {}
+      ganttChart = null;
+    }
+  }
+
   return {
     init,
     bindOcrInModal,
@@ -3639,8 +3435,10 @@ window.MiLibrotecaFeatures = (function () {
     openShareQuoteModal,
     openShareBookModal,
     closeShareQuoteModal,
+    closeTopFeatureModal,
     renderDiscoverView,
     renderTemporalStats,
     resizeTemporal,
+    disposeTemporal,
   };
 })();

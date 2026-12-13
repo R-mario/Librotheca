@@ -295,28 +295,48 @@ def load_json(path: str, default=None):
     return {} if default is None else default
 
 
-def save_json(path: str, data):
+def _write_json_unlocked(path: str, data):
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
-    lk = get_json_lock(path)
-    with lk:
-        fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-                f.flush()
-                try:
-                    os.fsync(f.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp_path, path)
-        except Exception:
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
             try:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
+                os.fsync(f.fileno())
             except OSError:
                 pass
-            raise
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def save_json(path: str, data):
+    lk = get_json_lock(path)
+    with lk:
+        _write_json_unlocked(path, data)
+
+
+def update_json(path: str, default_factory, mutator):
+    """Atomically load, mutate, and save a JSON file under its per-path lock."""
+    lk = get_json_lock(path)
+    with lk:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        else:
+            data = default_factory() if callable(default_factory) else default_factory
+        res = mutator(data)
+        if res is not None:
+            data = res
+        _write_json_unlocked(path, data)
+        return data
 
 
 DEFAULT_NON_FICTION_GENRES = {
@@ -328,8 +348,25 @@ DEFAULT_NON_FICTION_GENRES = {
 }
 
 
+_TAXONOMY_CACHE_LOCK = threading.Lock()
+_TAXONOMY_CACHE = {"sig": None, "data": {}}
+
+
 def load_taxonomy() -> dict:
-    return load_json(os.path.join(CONFIG_DIR, "taxonomy.json"), {})
+    tax_path = os.path.join(CONFIG_DIR, "taxonomy.json")
+    try:
+        st = os.stat(tax_path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    with _TAXONOMY_CACHE_LOCK:
+        if _TAXONOMY_CACHE["sig"] == sig and sig is not None:
+            return _TAXONOMY_CACHE["data"]
+    data = load_json(tax_path, {}) if sig is not None else {}
+    with _TAXONOMY_CACHE_LOCK:
+        _TAXONOMY_CACHE["sig"] = sig
+        _TAXONOMY_CACHE["data"] = data
+    return data
 
 
 def get_macro_genres() -> list:

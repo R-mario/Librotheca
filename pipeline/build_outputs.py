@@ -196,6 +196,22 @@ def apply_manual_edits(
             books.append(b_copy)
             by_id[b_copy["id"]] = b_copy
 
+    # A browser CSV can be newer than the server's copy. Restore only its
+    # changes against that particular source, before applying explicit edits.
+    web = edits.get("web_goodreads") or {}
+    if _is_same_gr_export(web, gr_source):
+        for orig_bid, changes in web.get("changes", {}).items():
+            book = by_id.get(id_remap.get(orig_bid, orig_bid))
+            if not book:
+                continue
+            book.update(changes)
+            if "goodreads" not in book["sources"]:
+                book["sources"].append("goodreads")
+            if "average_rating" in changes and not any(book.get(k) for k in ("hc_rating", "gb_rating", "ol_rating")):
+                book["consensus_rating"] = changes["average_rating"]
+            if not book.get("decimal_rating"):
+                book["rating_delta"] = None
+
     # --- 2. Apply book_overrides (with ID remapping + Goodreads-first conflict resolution) ---
     for orig_bid, ov in overrides.items():
         if not isinstance(ov, dict):
@@ -341,8 +357,8 @@ def apply_manual_edits(
                 break
         if not replaced:
             b["highlights"].append(h_copy)
-        if "manual" not in b["sources"]:
-            b["sources"].append("manual")
+        if h_copy["source"] not in b["sources"]:
+            b["sources"].append(h_copy["source"])
 
     # --- 4. Merge manual progress / diary updates (additive, with ID remapping) ---
     for p in man_progs:
@@ -356,6 +372,8 @@ def apply_manual_edits(
             p_copy = dict(p)
             p_copy["book_id"] = bid
             b["progress_updates"].append(p_copy)
+            if p_copy.get("source") and p_copy["source"] not in b["sources"]:
+                b["sources"].append(p_copy["source"])
 
     if isinstance(report_out, dict):
         report_out.clear()

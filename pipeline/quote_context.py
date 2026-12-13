@@ -103,6 +103,13 @@ def _extra_ebook_folders(base_dir: str = LECTURAS_DIR) -> List[Tuple[str, str]]:
     return out
 
 
+def has_ebook_sources(base_dir: str = LECTURAS_DIR) -> bool:
+    """Fast capability check for the owner, without indexing books at login."""
+    return os.path.isfile(os.path.join(base_dir, "Libros_calibre", "metadata.db")) or any(
+        os.path.isdir(folder) for folder, _ in _extra_ebook_folders(base_dir)
+    )
+
+
 def _catalog_signature(base_dir: str = LECTURAS_DIR) -> Tuple:
     """Lightweight fingerprint of local ebook folders, Calibre DB, manual_matches.json, and Z-Library manifest."""
     sig: List[Tuple] = []

@@ -1,6 +1,36 @@
 /* Librotheca — Frontend SPA */
 
 (function () {
+  const fetch = window.LibraryAccounts.fetch;
+  const _chartLibPromises = {};
+  window.ensureChartLibs = function ensureChartLibs(which = "both") {
+    const loadOne = (key, src, check) => {
+      if (check()) return Promise.resolve();
+      if (!_chartLibPromises[key]) {
+        _chartLibPromises[key] = new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = src;
+          s.onload = () => resolve();
+          s.onerror = err => {
+            delete _chartLibPromises[key];
+            s.remove();
+            reject(err || new Error(`No se pudo cargar ${src}`));
+          };
+          document.head.appendChild(s);
+        });
+      }
+      return _chartLibPromises[key];
+    };
+    const jobs = [];
+    if (which === "chart" || which === "both") {
+      jobs.push(loadOne("chart", "/static/vendor/chart.umd.min.js", () => typeof window.Chart !== "undefined"));
+    }
+    if (which === "echarts" || which === "both") {
+      jobs.push(loadOne("echarts", "/static/vendor/echarts.min.js", () => typeof window.echarts !== "undefined"));
+    }
+    return Promise.all(jobs);
+  };
+
   const state = {
     books: [],
     analytics: null,
@@ -9,6 +39,8 @@
     readingGoals: {},
     activeView: "library",
     viewMode: "grid",
+    libraryVersion: 0,
+    discoverVersion: -1,
     analyticsRendered: false,
     analyticsRenderTimer: null,
     pendingScrollTarget: null,
@@ -16,29 +48,26 @@
     lastAnalyticsCompact: false,
     quotesOffset: 0,
     quotesTotal: 0,
+    highlightCount: 0,
+    booksWithHighlights: 0,
     quotesColor: "",
     serendipityQuote: null,
     activeBook: null,
+    bookDetailSeq: 0,
     detailFilterColor: "",
     detailOnlyNotes: false,
     detailSearch: "",
+    detailSearchTimer: null,
     editingHighlightId: null,
     grReviewsCache: {},
     coverVersions: {},
+    coverBooks: new Map(),
+    unavailableCovers: new Set(),
     coverTriedUrls: {},
     coversPollTimer: null,
     suppressHashSync: false,
-    auth: {
-      read_only: false,
-      strict_read_only: false,
-      can_read: true,
-      can_write: true,
-      role: "local",
-      authenticated: false,
-      requires_login: false,
-      admin_login_available: false,
-      viewer_login_required: false,
-    },
+    auth: { can_read: false, can_write: false, requires_login: true },
+    hasQuotes: false,
   };
 
   function getHcUsername() {
@@ -61,79 +90,11 @@
     return !!state.auth?.can_write;
   }
 
-  async function fetchAuthStatus() {
-    try {
-      const r = await fetch("/api/auth/status");
-      if (r.ok) {
-        state.auth = await r.json();
-      }
-    } catch (_) {}
-    applyAuthUI();
-    return state.auth;
-  }
-
-  function applyAuthUI() {
-    const a = state.auth || {};
-    document.body.classList.toggle("is-readonly", !a.can_write);
-
-    const gate = $("#auth-gate");
-    if (gate) {
-      const showGate = !!a.requires_login;
-      gate.classList.toggle("hidden", !showGate);
-      if (showGate) {
-        const inp = $("#auth-gate-password");
-        if (inp) setTimeout(() => inp.focus(), 40);
-      }
-    }
-
-    $("#manage-users").classList.toggle("hidden", !a.can_manage_users);
-    document.querySelectorAll(".account-login").forEach(input => input.classList.toggle("hidden", !a.accounts_enabled));
-    const badge = $("#readonly-badge");
-    const authBtn = $("#btn-auth-action");
-    const authLbl = $("#btn-auth-label");
-
-    if (authBtn && authLbl && badge) {
-      if (a.authenticated) {
-        badge.classList.add("hidden");
-        authBtn.classList.remove("hidden");
-        authBtn.classList.toggle("btn-auth-active", a.role === "admin");
-        authLbl.textContent = a.role === "admin" ? "Salir (Admin)" : "Salir";
-        authBtn.title = a.role === "admin" ? "Cerrar sesión de administrador" : "Cerrar sesión";
-      } else if (a.admin_login_available) {
-        badge.classList.add("hidden");
-        authBtn.classList.remove("hidden");
-        authBtn.classList.remove("btn-auth-active");
-        authLbl.textContent = "Entrar";
-        authBtn.title = "Iniciar sesión";
-      } else if (a.read_only) {
-        authBtn.classList.add("hidden");
-        badge.classList.remove("hidden");
-      } else {
-        authBtn.classList.add("hidden");
-        badge.classList.add("hidden");
-      }
-    }
-    updateMobileMoreVisibility();
-  }
-
   function closeMobileMenu() {
     const menu = $("#topbar-secondary");
     const btn = $("#btn-mobile-more");
     if (menu) menu.classList.remove("is-open");
     if (btn) btn.setAttribute("aria-expanded", "false");
-  }
-
-  function updateMobileMoreVisibility() {
-    const moreBtn = $("#btn-mobile-more");
-    const menu = $("#topbar-secondary");
-    if (!moreBtn || !menu) return;
-    const writable = canWrite();
-    const hasVisibleItem =
-      writable ||
-      !$("#readonly-badge")?.classList.contains("hidden") ||
-      !$("#btn-auth-action")?.classList.contains("hidden");
-    moreBtn.classList.toggle("hidden", !hasVisibleItem);
-    if (!hasVisibleItem) closeMobileMenu();
   }
 
   function syncThemeColorMeta(theme) {
@@ -142,113 +103,44 @@
     meta.setAttribute("content", (theme === "paper" || theme === "light") ? "#f1eee8" : "#171b1a");
   }
 
-  function openAuthModal() {
-    const m = $("#auth-modal");
-    if (!m) return;
-    $("#auth-modal-error")?.classList.add("hidden");
-    const inp = $("#auth-modal-password");
-    if (inp) inp.value = "";
-    m.classList.remove("hidden");
-    m.setAttribute("aria-hidden", "false");
-    if (inp) setTimeout(() => inp.focus(), 40);
-  }
-
-  function closeAuthModal() {
-    const m = $("#auth-modal");
-    if (!m) return;
-    m.classList.add("hidden");
-    m.setAttribute("aria-hidden", "true");
-  }
-
-  async function submitAuthPassword(password, errEl, onSuccess) {
-    if (errEl) {
-      errEl.classList.add("hidden");
-      errEl.textContent = "";
+  function buildCoverSrc(coverPath, bookId, remote) {
+    const known = state.coverBooks.get(bookId);
+    const local = coverPath || known?.cover_path;
+    if (local && !(known?.cover_missing && local === known.cover_path)) {
+      const base = "/" + local.split("/").map(encodeURIComponent).join("/");
+      const ver = bookId ? state.coverVersions[bookId] : 0;
+      return ver ? `${base}?v=${ver}` : base;
     }
-    try {
-      const r = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password, username: errEl.closest("form").elements.username.value.trim() }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) {
-        if (errEl) {
-          errEl.textContent = j.error || "Contraseña incorrecta";
-          errEl.classList.remove("hidden");
-        }
-        return false;
-      }
-      if (j.user) { location.reload(); return true; }
-      state.auth = j;
-      applyAuthUI();
-      if (onSuccess) await onSuccess(j);
-      return true;
-    } catch (_) {
-      if (errEl) {
-        errEl.textContent = "Error de conexión con el servidor";
-        errEl.classList.remove("hidden");
-      }
-      return false;
-    }
+    const url = remote || known?.cover_url;
+    return url && /^https:\/\//.test(url) && !state.unavailableCovers.has(url) ? url : "";
   }
 
-  async function logoutAuth() {
-    try {
-      const r = await fetch("/api/auth/logout", { method: "POST" });
-      if (r.ok) {
-        location.reload();
-        return;
-      }
-    } catch (_) {}
-    applyAuthUI();
-    closeBookModal();
-    $("#hc-modal")?.classList.add("hidden");
-    $("#pipe-modal")?.classList.add("hidden");
-    if (state.auth.requires_login) {
-      state.books = [];
-      state.analytics = null;
-      $("#library-grid").innerHTML = "";
-      $("#brand-sub").textContent = "Acceso protegido";
-      showToast("Sesión cerrada");
-    } else {
-      await reloadLibrary();
-      showToast("Sesión cerrada (modo solo lectura)");
-    }
-  }
-
-  function buildCoverSrc(coverPath, bookId) {
-    if (!coverPath) return "";
-    const base = "/" + coverPath.split("/").map(encodeURIComponent).join("/");
-    const ver = bookId ? state.coverVersions[bookId] : 0;
-    return ver ? `${base}?v=${ver}` : base;
+  function coverFallback(title, author) {
+    const variation = Array.from(title || "").reduce((n, c) => n + c.codePointAt(0), 0) % 3;
+    return `<span class="cover-fallback cloth-${variation}">
+      <span class="cover-fallback-title">${esc(title)}</span>
+      <svg class="cover-imprint" aria-hidden="true" viewBox="0 0 90 40" fill="none" stroke="currentColor">
+        ${Array.from({ length: 5 }, (_, i) => `<path d="M4 ${8 + i * 5} Q25 ${2 + i * 5} 45 ${15 + i * 5} Q65 ${2 + i * 5} 86 ${8 + i * 5}" />`).join("")}
+      </svg>
+      <span class="cover-fallback-author">${esc(author || "")}</span>
+    </span>`;
   }
 
   function buildCoverImgHtml(book, { lazy = false } = {}) {
-    const coverSrc = buildCoverSrc(book.cover_path, book.id);
-    if (!book.cover_path) {
-      return `<div class="cover-fallback"><div class="cover-fallback-title">${esc(book.title)}</div><div class="cover-fallback-author">${esc(book.author)}</div></div>`;
-    }
-    const lazyAttr = lazy ? ' loading="lazy"' : "";
-    return `<img src="${esc(coverSrc)}" alt="${esc(book.title)}" data-cover-fallback="1" data-author="${esc(book.author || "")}"${lazyAttr} />`;
+    const id = book.library_book_id || book.id;
+    const coverSrc = buildCoverSrc(book.cover_path, id, book.cover_url);
+    if (!coverSrc) return coverFallback(book.title, book.author);
+    return `<img src="${esc(coverSrc)}" alt="${esc(book.title)}" data-cover-fallback="1"
+      referrerpolicy="no-referrer" data-author="${esc(book.author || "")}"${lazy ? ' loading="lazy"' : ""} />`;
   }
 
   function replaceBrokenCoverImg(img) {
-    if (!img || !img.parentNode) return;
-    const wrap = document.createElement("div");
-    wrap.className = "cover-fallback";
-    const titleEl = document.createElement("div");
-    titleEl.className = "cover-fallback-title";
-    titleEl.textContent = img.getAttribute("alt") || "";
-    wrap.appendChild(titleEl);
-    const author = img.getAttribute("data-author") || "";
-    if (author) {
-      const authorEl = document.createElement("div");
-      authorEl.className = "cover-fallback-author";
-      authorEl.textContent = author;
-      wrap.appendChild(authorEl);
+    if (!img.parentNode) return;
+    if (img.src.startsWith("https://") && new URL(img.src).origin !== location.origin) {
+      state.unavailableCovers.add(img.src);
+      updateMissingCoversBadge();
     }
-    img.replaceWith(wrap);
+    img.outerHTML = coverFallback(img.getAttribute("alt"), img.dataset.author);
   }
 
   function bumpCoverVersion(bookId) {
@@ -269,6 +161,7 @@
         cover_missing: false,
       };
       targetBook = state.books[idx];
+      state.coverBooks.set(bookId, targetBook);
     }
     if (state.activeBook && state.activeBook.id === bookId) {
       state.activeBook = {
@@ -304,6 +197,20 @@
         if (wrap) wrap.innerHTML = buildCoverImgHtml(targetBook, { lazy: true });
       }
     }
+    if (state.viewMode === "table" && $("#chk-no-cover")?.checked) {
+      const tr = $$("#library-table-body tr").find(el => el.dataset.book === bookId);
+      if (tr) {
+        tr.remove();
+        const remaining = $$("#library-table-body tr").length;
+        $("#lib-count").textContent = `${remaining} libro${remaining === 1 ? "" : "s"}`;
+      }
+    }
+    if (targetBook.shelf === "currently-reading") {
+      renderReadingNowStrip();
+    }
+    if (state.activeView === "year") {
+      window.BookYear?.render();
+    }
   }
 
   const $ = sel => document.querySelector(sel);
@@ -311,6 +218,11 @@
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function safeHttpUrl(u) {
+    const s = String(u ?? "").trim();
+    return /^https?:\/\//i.test(s) ? s : "";
   }
 
   function showToast(msg) {
@@ -458,7 +370,7 @@
   }
 
   function sourceLabel(s) {
-    return { kobo: "Kobo", gpb: "Play Libros", manual: "Manual (físico)" }[s] || s;
+    return { kobo: "Kobo", gpb: "Play Libros", manual: "Manual", ebook: "Lector", kindle: "Kindle", goodreads: "Goodreads" }[s] || s;
   }
 
   async function apiGet(url) {
@@ -471,6 +383,7 @@
     if (state.activeBook && !$("#book-modal")?.classList.contains("hidden")) {
       return `#book/${encodeURIComponent(state.activeBook.id)}`;
     }
+    if (state.activeView === "year" && window.BookYear.selection()) return "#year?y=" + window.BookYear.selection();
     if (state.activeView === "quotes") {
       const p = new URLSearchParams();
       const tag = $("#q-tag")?.value || "";
@@ -529,7 +442,13 @@
     state.suppressHashSync = true;
     try {
       if (raw.startsWith("book/")) {
-        const bookId = decodeURIComponent(raw.slice(5));
+        let bookId;
+        try { bookId = decodeURIComponent(raw.slice(5)); } catch (_) { bookId = ""; }
+        if (!state.coverBooks.has(bookId)) {
+          history.replaceState(null, "", "#library");
+          switchView("library", { skipHash: true });
+          return;
+        }
         if (bookId && (!state.activeBook || state.activeBook.id !== bookId)) {
           await openBookDetail(bookId, { skipHash: true });
         }
@@ -537,7 +456,7 @@
       }
       if (state.activeBook) closeBookModal({ skipHash: true });
       const [viewPart, queryPart] = raw.split("?", 2);
-      const validViews = new Set(["library", "discover", "quotes", "analytics"]);
+      const validViews = new Set(["library", "discover", "quotes", "analytics", "year"]);
       let view = validViews.has(viewPart) ? viewPart : "library";
       let scrollTarget = null;
       if (!validViews.has(viewPart)) {
@@ -547,15 +466,17 @@
           scrollTarget = resolved.targetEl;
         }
       }
-      if (view === "quotes" && queryPart) {
+      if (view === "quotes" && state.hasQuotes && queryPart) {
         const p = new URLSearchParams(queryPart);
         if (p.has("tag") && $("#q-tag")) $("#q-tag").value = p.get("tag") || "";
         if (p.has("q") && $("#q-search")) $("#q-search").value = p.get("q") || "";
         state.quotesOffset = 0;
       }
+      if (view === "year" && queryPart) window.BookYear.select(new URLSearchParams(queryPart).get("y"));
       const changedView = state.activeView !== view;
-      switchView(view, { skipHash: true, scrollTarget, instantScroll: changedView });
-      if (view === "quotes" && queryPart) {
+      const customQuotesLoad = view === "quotes" && state.hasQuotes && !!queryPart;
+      switchView(view, { skipHash: true, scrollTarget, instantScroll: changedView, skipQuotesLoad: customQuotesLoad });
+      if (customQuotesLoad) {
         await loadQuotes(true);
         if (scrollTarget) scrollToElement(scrollTarget, { instant: changedView });
       }
@@ -578,14 +499,15 @@
       sel.value = tag;
     }
     state.quotesOffset = 0;
-    switchView("quotes", { skipHash: true });
+    switchView("quotes", { skipHash: true, skipQuotesLoad: true });
     loadQuotes(true);
     syncUrlHash(false);
   }
 
   async function init() {
     bindEvents();
-    const savedTheme = localStorage.getItem("milibroteca_theme");
+    let savedTheme;
+    try { savedTheme = localStorage.getItem("milibroteca_theme"); } catch (_) {}
     const resolvedTheme = (savedTheme === "paper" || savedTheme === "light") ? "paper" : "ink";
     document.documentElement.setAttribute("data-theme", resolvedTheme);
     syncThemeColorMeta(resolvedTheme);
@@ -598,32 +520,80 @@
       window.MiLibrotecaFeatures.init({
         getBooks: () => state.books,
         getAnalytics: () => state.analytics,
+        getGenres: getGenreOptions,
+        quoteOptions: id => ({
+          local: !!state.auth.local_context,
+          adjacent: state.coverBooks?.get(id)?.highlight_count > 1,
+          related: state.booksWithHighlights > 1,
+        }),
         getMeta: () => state.meta,
         getHcUsername,
         openBook: openBookDetail,
         reloadLibrary,
         showToast,
         buildCoverSrc,
+        buildCoverImgHtml,
         canWrite,
         navigateToQuotesByTag,
       });
     }
 
-    await fetchAuthStatus();
-    if (!state.auth.requires_login) {
-      await reloadLibrary();
-      loadSerendipityQuote();
-      if (window.location.hash) {
-        await applyRouteFromHash();
-      }
-    } else {
-      $("#brand-sub").textContent = "Acceso protegido";
+    if (window.BookDive) {
+      window.BookDive.init({
+        openBook: openBookDetail,
+        reloadLibrary,
+        showToast,
+        buildCoverSrc,
+        buildCoverImgHtml,
+        canWrite,
+        switchToDiscover: () => switchView("discover"),
+      });
+    }
+
+    window.BookYear.init({
+      esc, buildCoverSrc, buildCoverImgHtml, openBook: openBookDetail,
+      getData: () => ({ books: state.books, wrapped: state.analytics?.wrapped, goals: state.readingGoals }),
+      onChange: () => syncUrlHash(true),
+      goLibrary: () => switchView("library"),
+    });
+
+    await window.LibraryAccounts.init({
+      loadLibrary: async auth => {
+        state.auth = auth;
+        await reloadLibrary();
+      },
+      getBooks: () => state.books,
+      showToast,
+      onImported: async (isCsv, diary) => {
+        if (isCsv) {
+          $("#lib-search").value = "";
+          $("#f-shelf").value = "all";
+        } else {
+          state.serendipityQuote = null;
+          state.quotesColor = "";
+          $$("#q-color-pills button").forEach(b => b.classList.toggle("active", !b.dataset.color));
+          $("#q-search").value = $("#q-year").value = $("#q-genre").value = $("#q-tag").value = "";
+          $("#q-has-note").checked = $("#q-only-fav").checked = false;
+          $("#q-source").value = diary ? "goodreads_gdpr" : "";
+        }
+        state.quotesOffset = 0;
+        await reloadLibrary();
+        switchView(isCsv || !state.hasQuotes ? "library" : "quotes");
+      },
+    });
+    if (window.location.hash && state.auth.can_read && !document.body.classList.contains("access-pending")) {
+      await applyRouteFromHash();
     }
   }
 
   async function reloadLibrary() {
     const data = await apiGet("/api/library");
-    state.books = data.books || [];
+    state.libraryVersion++;
+    state.books = (data.books || []).map(b => ({
+      ...b,
+      _searchHay: `${b.title || ""} ${b.author || ""} ${b.publisher || ""} ${b.primary_genre || ""} ${b.my_review || ""} ${b.synopsis || ""} ${(b.custom_shelves || []).join(" ")}`.toLowerCase(),
+    }));
+    state.coverBooks = new Map(state.books.map(b => [b.id, b]));
     state.analytics = data.analytics || {};
     state.meta = data.meta || {};
     state.taxonomy = data.taxonomy || { genres: [], non_fiction_genres: [] };
@@ -631,10 +601,41 @@
     clearTimeout(state.analyticsRenderTimer);
     state.analyticsRenderTimer = null;
     state.analyticsRendered = false;
+    state.quotesOffset = 0;
+    if (state.serendipityQuote && !state.coverBooks.has(state.serendipityQuote.book_id)) {
+      state.serendipityQuote = null;
+    }
 
     const readBooks = state.books.filter(b => b.shelf === "read");
 
-    $("#brand-sub").textContent = `${readBooks.length} leídos`;
+    $("#brand-sub").textContent = state.auth.user ? "@" + state.auth.user.username : "";
+    state.highlightCount = state.books.reduce((n, b) => n + (b.highlight_count || 0), 0);
+    state.booksWithHighlights = state.books.filter(b => b.highlight_count > 0).length;
+    const hasHighlights = state.highlightCount > 0;
+    $("#serendipity-box").classList.toggle("hidden", state.highlightCount < 2);
+    const hasDiary = state.books.some(b => b.progress_count);
+    state.hasQuotes = hasHighlights || hasDiary;
+    document.body.classList.toggle("no-highlights", !hasHighlights);
+    document.body.classList.toggle("no-diary", !hasDiary);
+    document.body.classList.toggle("no-hours", !state.books.some(b => b.reading_seconds));
+    document.body.classList.toggle("empty-library", !state.books.length);
+    $("#library-welcome").classList.toggle("hidden", state.books.length > 0 || !canWrite());
+    $(".nav-tab[data-view=quotes]").classList.toggle("hidden", !state.hasQuotes);
+    $(".nav-tab[data-view=quotes] .nav-tab-label").textContent = hasHighlights ? "Citas" : "Diario";
+    const sources = state.analytics?.colors?.by_source || {};
+    for (const opt of $("#q-source").options) {
+      opt.hidden = opt.value === "goodreads_gdpr" ? !hasDiary : !!opt.value && !sources[opt.value];
+      if (opt.selected && opt.hidden) $("#q-source").value = "";
+    }
+    $("#q-source").classList.toggle("hidden", !hasDiary && Object.keys(sources).length < 2);
+    $("#q-source option[value='']").textContent = hasDiary ? "Todas las citas" : "Todas las fuentes";
+    if (!hasHighlights && hasDiary) $("#q-source").value = "goodreads_gdpr";
+    if (!hasDiary && $("#q-source").value === "goodreads_gdpr") $("#q-source").value = "";
+    if (!hasHighlights) {
+      $("#chk-has-hl").checked = $("#chk-has-notes").checked = false;
+      state.serendipityQuote = null;
+    }
+    if (!readBooks.length && $("#f-shelf").value === "read") $("#f-shelf").value = "all";
 
     const hcUser = getHcUsername();
     const hcTitle = $("#hc-modal-title");
@@ -647,13 +648,25 @@
     renderKPIs();
     renderReadingNowStrip();
     renderLibrary();
+    if (state.activeView === "quotes") {
+      if (!state.hasQuotes) switchView("library");
+      else loadQuotes(true);
+    }
+    if (state.activeView === "year") window.BookYear.render();
     if (state.activeView === "discover") {
+      state.discoverVersion = state.libraryVersion;
       window.MiLibrotecaFeatures?.renderDiscoverView();
+      window.BookDive?.refreshIfActive();
+    }
+    if (state.activeView === "analytics") {
+      state.analyticsRendered = true;
+      state.lastAnalyticsCompact = window.innerWidth <= 640;
+      window.LibraryAnalytics?.render(state.books, state.analytics, openBookDetail);
     }
   }
 
   function updateMissingCoversBadge() {
-    const missing = state.books.filter(b => b.cover_missing || !b.cover_path).length;
+    const missing = state.books.filter(b => b.cover_missing).length;
     const badge = $("#missing-covers-count");
     const btn = $("#btn-refresh-covers");
     if (!badge || !btn) return;
@@ -684,7 +697,7 @@
         state.coversPollTimer = null;
         if (btn) btn.disabled = false;
         if (ico) ico.classList.remove("is-spinning");
-        if (lbl) lbl.textContent = "Portadas";
+        if (lbl) lbl.textContent = "Buscar portadas";
         const updatedIds = Array.isArray(st.updated_ids) && st.updated_ids.length
           ? st.updated_ids
           : (st.recent || []).filter(item => item.ok && item.id).map(item => item.id);
@@ -692,7 +705,7 @@
         if (st.updated > 0) {
           await reloadLibrary();
           if (state.activeBook && updatedIds.includes(state.activeBook.id)) {
-            await openBookDetail(state.activeBook.id);
+            await openBookDetail(state.activeBook.id, { skipHash: true });
           }
         }
         if (st.total > 0) {
@@ -710,7 +723,7 @@
       const ico = $("#ico-refresh-covers");
       if (btn) btn.disabled = false;
       if (ico) ico.classList.remove("is-spinning");
-      if (lbl) lbl.textContent = "Actualizar portadas";
+      if (lbl) lbl.textContent = "Buscar portadas";
     }
   }
 
@@ -734,13 +747,13 @@
       } else {
         if (btn) btn.disabled = false;
         if (ico) ico.classList.remove("is-spinning");
-        if (lbl) lbl.textContent = "Portadas";
+        if (lbl) lbl.textContent = "Buscar portadas";
         showToast(j.message || "Todos los libros ya tienen portada");
       }
     } catch (_) {
       if (btn) btn.disabled = false;
       if (ico) ico.classList.remove("is-spinning");
-      if (lbl) lbl.textContent = "Actualizar portadas";
+      if (lbl) lbl.textContent = "Buscar portadas";
       showToast("Error al iniciar la actualización de portadas");
     }
   }
@@ -751,11 +764,24 @@
     const shelves = Array.from(new Set(state.books.flatMap(b => b.custom_shelves || []))).sort();
 
     fillSelect("#f-genre", genres, "Todas las temáticas");
-    fillSelect("#q-genre", genres, "Todas las temáticas");
     fillSelect("#f-year", years, "Cualquier año");
-    fillSelect("#q-year", years, "Cualquier año");
     fillSelect("#f-custom-shelf", shelves, "Etiqueta Goodreads");
-    fillSelect("#q-tag", state.analytics?.concept_tags || [], "Etiqueta #concepto");
+    const colors = state.analytics?.colors || {};
+    for (const [id, values, label] of [
+      ["#q-genre", colors.genres, "Temática"],
+      ["#q-year", colors.years, "Cualquier año"],
+      ["#q-tag", state.analytics?.concept_tags, "Etiqueta"],
+    ]) {
+      fillSelect(id, values || [], label);
+      $(id).classList.toggle("hidden", !values?.length);
+    }
+    const palette = Object.keys(colors.counts || {});
+    $("#q-color-pills").classList.toggle("hidden", palette.length < 2);
+    if (palette.length < 2 || !palette.includes(state.quotesColor)) state.quotesColor = "";
+    $$("#q-color-pills button").forEach(el => {
+      el.classList.toggle("hidden", !!el.dataset.color && !palette.includes(el.dataset.color));
+      el.classList.toggle("active", el.dataset.color === state.quotesColor);
+    });
   }
 
   function fillSelect(sel, values, placeholder) {
@@ -768,308 +794,30 @@
 
   function renderKPIs() {
     const read = state.books.filter(b => b.shelf === "read");
-    const toRead = state.books.filter(b => b.shelf === "to-read");
-    const readingNow = state.books.filter(b => b.shelf === "currently-reading");
-    const rated = read.filter(b => b.decimal_rating || b.my_rating);
-    const avgRatingNum = rated.length
-      ? rated.reduce((a, b) => a + (b.decimal_rating || b.my_rating), 0) / rated.length
-      : 0;
-    const avgRating = rated.length ? avgRatingNum.toFixed(2) : "—";
-    const totalPages = read.reduce((a, b) => a + (b.pages || 0), 0);
-    const avgPages = read.length ? Math.round(totalPages / read.length) : 0;
-    const totalHours = state.books.reduce((a, b) => a + (b.reading_seconds || 0), 0) / 3600;
-    const totalHl = state.books.reduce((a, b) => a + (b.highlight_count || 0), 0);
-    const totalNotes = state.books.reduce((a, b) => a + (b.note_count || 0), 0);
-    const booksWithHl = state.books.filter(b => b.highlight_count > 0).length;
-    const reviewed = read.filter(b => (b.my_review || "").trim()).length;
-
-    const now = new Date();
-    const curYearNum = now.getFullYear();
-    const curYr = String(curYearNum);
-    const readThisYear = read.filter(b => (b.date_read || "").startsWith(curYr)).length;
-
-    // 1. Yearly reading pace mini-bars (last 6 years)
-    const yearKeys = Array.from({ length: 6 }, (_, i) => String(curYearNum - 5 + i));
-    const yearMap = Object.fromEntries(yearKeys.map(y => [y, 0]));
-    read.forEach(b => {
-      const yr = (b.date_read || "").slice(0, 4);
-      if (yr in yearMap) yearMap[yr] += 1;
-    });
-    const maxYearVal = Math.max(...Object.values(yearMap), 1);
-    const yearlyBarsHtml = `
-      <div class="kpi-bars kpi-bars-6" aria-hidden="true">
-        ${yearKeys.map(yr => {
-          const val = yearMap[yr];
-          const hPct = val > 0 ? Math.max(14, Math.round((val / maxYearVal) * 100)) : 6;
-          const isCur = yr === curYr;
-          return `
-            <div class="kpi-bar-col" title="${yr}: ${val} libro${val === 1 ? "" : "s"}">
-              <div class="kpi-bar-well">
-                <span class="kpi-bar-fill${isCur ? " is-accent" : ""}${val === 0 ? " is-empty" : ""}" style="height:${hPct}%"></span>
-              </div>
-              <span class="kpi-bar-lbl">${yr.slice(2)}</span>
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
-
-    // 2. Book length profile (4 buckets) + fiction/non-fiction split
-    const pageBuckets = [
-      { label: "<200", title: "Cortos (< 200 págs.)", count: 0 },
-      { label: "200+", title: "Medios (200–349 págs.)", count: 0 },
-      { label: "350+", title: "Largos (350–499 págs.)", count: 0 },
-      { label: "500+", title: "Extensos (500+ págs.)", count: 0 },
-    ];
-    let fictionCount = 0;
-    let nonFictionCount = 0;
-    read.forEach(b => {
-      const p = b.pages || 0;
-      if (p > 0) {
-        if (p < 200) pageBuckets[0].count++;
-        else if (p < 350) pageBuckets[1].count++;
-        else if (p < 500) pageBuckets[2].count++;
-        else pageBuckets[3].count++;
-      }
-      if (b.is_fiction === 0) nonFictionCount++;
-      else fictionCount++;
-    });
-    const maxBucket = Math.max(...pageBuckets.map(b => b.count), 1);
-    const pagesHistHtml = `
-      <div class="kpi-bars kpi-bars-4" aria-hidden="true">
-        ${pageBuckets.map((bk, idx) => {
-          const hPct = bk.count > 0 ? Math.max(14, Math.round((bk.count / maxBucket) * 100)) : 6;
-          const isPeak = bk.count === maxBucket && bk.count > 0;
-          return `
-            <div class="kpi-bar-col" title="${bk.title}: ${bk.count} libros">
-              <div class="kpi-bar-well">
-                <span class="kpi-bar-fill kpi-bar-tone-${idx + 1}${isPeak ? " is-peak" : ""}${bk.count === 0 ? " is-empty" : ""}" style="height:${hPct}%"></span>
-              </div>
-              <span class="kpi-bar-lbl">${bk.label}</span>
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
-    const ficPct = read.length ? Math.round((fictionCount / read.length) * 100) : 0;
-    const pagesSub = read.length
-      ? `Ficción ${ficPct} % · No ficción ${100 - ficPct} %`
-      : `Media: ${avgPages} págs./libro`;
-
-    // 3. Rating distribution (1★–5★) + fractional stars
-    const ratingBins = [1, 2, 3, 4, 5].map(star => ({ star, count: 0 }));
-    rated.forEach(b => {
-      const r = b.decimal_rating || b.my_rating || 0;
-      const idx = Math.min(5, Math.max(1, Math.round(r))) - 1;
-      ratingBins[idx].count += 1;
-    });
-    const maxRatingBin = Math.max(...ratingBins.map(x => x.count), 1);
-    const ratingHistHtml = `
-      <div class="kpi-bars kpi-bars-5" aria-hidden="true">
-        ${ratingBins.map(bin => {
-          const hPct = bin.count > 0 ? Math.max(14, Math.round((bin.count / maxRatingBin) * 100)) : 6;
-          const share = rated.length ? Math.round((bin.count / rated.length) * 100) : 0;
-          const isHigh = bin.star >= 4 && bin.count > 0;
-          return `
-            <div class="kpi-bar-col" title="${bin.star}★: ${bin.count} libros (${share} %)">
-              <div class="kpi-bar-well">
-                <span class="kpi-bar-fill${isHigh ? " is-accent" : ""}${bin.count === 0 ? " is-empty" : ""}" style="height:${hPct}%"></span>
-              </div>
-              <span class="kpi-bar-lbl">${bin.star}★</span>
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
-    const avgStarsHtml = rated.length
-      ? buildRatingStarsHtml(avgRatingNum, {
-          size: "lg",
-          title: `Nota media personal: ${avgRating} / 5 (${rated.length} libros valorados)`,
-          showValue: true,
-          valueText: avgRating,
-        })
-      : `<div class="kpi-val">—</div>`;
-
-    // 4. Highlights color spectrum bar
-    const colorCounts = state.analytics?.colors?.counts || {};
-    const paletteOrder = ["yellow", "green", "blue", "red", "pink"];
-    const colorEntries = paletteOrder
-      .map(c => ({ key: c, label: colorLabel(c), count: colorCounts[c] || 0 }))
-      .filter(x => x.count > 0);
-    const colorTotal = colorEntries.reduce((s, x) => s + x.count, 0);
-    const notesPct = totalHl ? Math.round((totalNotes / totalHl) * 100) : 0;
-    const hlColorBarHtml = colorTotal > 0 ? `
-      <div class="kpi-spectrum-wrap">
-        <div class="kpi-spectrum-bar" aria-hidden="true">
-          ${colorEntries.map(e => {
-            const rawPct = (e.count / colorTotal) * 100;
-            const visualGrow = Math.max(4, rawPct);
-            return `<span class="kpi-spectrum-seg seg-${e.key}" style="flex:${visualGrow.toFixed(2)} 1 0%" title="${esc(e.label)}: ${e.count.toLocaleString("es-ES")} (${Math.round(rawPct)} %)"></span>`;
-          }).join("")}
-        </div>
-        <div class="kpi-spectrum-legend">
-          ${colorEntries.slice(0, 4).map(e => {
-            const pct = Math.max(1, Math.round((e.count / colorTotal) * 100));
-            return `<span class="kpi-legend-item" title="${esc(e.label)}: ${e.count.toLocaleString("es-ES")}"><span class="dot dot-${e.key}"></span>${pct}%</span>`;
-          }).join("")}
-        </div>
-      </div>
-    ` : `<div class="kpi-viz-empty">Sin subrayados registrados</div>`;
-
-    // 5. Kobo reading hours + circadian rhythm (12 x 2h bins)
-    const hourTotals = state.analytics?.circadian?.hour_totals || [];
-    const avgPph = state.analytics?.reading_speed?.avg_pages_per_hour || null;
-    const measuredBooks = state.analytics?.reading_speed?.measured_books || 0;
-    let circadianHtml = "";
-    let koboSub = avgPph ? `${avgPph} págs./hora` : "Sin registros Kobo";
-    const hasCircadian = Array.isArray(hourTotals) && hourTotals.length === 24 && hourTotals.some(v => v > 0);
-    if (hasCircadian) {
-      const bins12 = Array.from({ length: 12 }, (_, i) => ({
-        start: i * 2,
-        end: (i + 1) * 2,
-        count: (hourTotals[i * 2] || 0) + (hourTotals[i * 2 + 1] || 0),
-      }));
-      const maxBin = Math.max(...bins12.map(b => b.count), 1);
-      const peakBin = bins12.reduce((best, cur) => (cur.count > best.count ? cur : best), bins12[0]);
-      const pad2 = n => String(n).padStart(2, "0");
-      circadianHtml = `
-        <div class="kpi-circadian-wrap" aria-hidden="true">
-          <div class="kpi-circadian-bars">
-            ${bins12.map(b => {
-              const hPct = b.count > 0 ? Math.max(14, Math.round((b.count / maxBin) * 100)) : 7;
-              const isPeak = b.count === maxBin && b.count > 0;
-              return `<span class="kpi-circ-bar${isPeak ? " is-accent" : ""}${b.count === 0 ? " is-empty" : ""}" style="height:${hPct}%" title="${pad2(b.start)}:00–${pad2(b.end)}:00 · ${b.count} citas"></span>`;
-            }).join("")}
-          </div>
-          <div class="kpi-circ-axis"><span>00h</span><span>12h</span><span>24h</span></div>
-        </div>
-      `;
-      koboSub = `Pico ${pad2(peakBin.start)}–${pad2(peakBin.end)} h${measuredBooks ? ` · ${measuredBooks} libros` : ""}`;
-    } else if (avgPph) {
-      const speedPct = Math.min(100, Math.round((avgPph / 60) * 100));
-      circadianHtml = `
-        <div class="kpi-speed-meter" title="${avgPph} págs./hora">
-          <div class="goal-bar"><div class="goal-bar-fill" style="width:${speedPct}%"></div></div>
-          <div class="kpi-circ-axis"><span>Lento</span><span>Ritmo</span><span>Ágil</span></div>
-        </div>
-      `;
-    }
-
-    // 6. Annual reading goal with circular SVG progress ring
-    const goalTarget = parseInt(state.readingGoals?.[curYr] || "0", 10) || 0;
-    let goalCardHtml = "";
-    if (goalTarget > 0) {
-      const pct = Math.min(100, Math.round((readThisYear / goalTarget) * 100));
-      const startOfYear = new Date(curYearNum, 0, 1);
-      const dayOfYear = Math.max(1, Math.floor((now - startOfYear) / 86400000) + 1);
-      const expected = (goalTarget * dayOfYear) / 365;
-      const expectedPct = Math.min(100, (dayOfYear / 365) * 100);
-      const diff = Math.round(readThisYear - expected);
-      const paceText = readThisYear >= goalTarget
-        ? "Objetivo cumplido"
-        : (diff > 0 ? `+${diff} por delante del ritmo` : (diff < 0 ? `${Math.abs(diff)} por detrás del ritmo` : "Al día con el ritmo"));
-      goalCardHtml = `
-        <div class="kpi-item kpi-goal${canWrite() ? " is-clickable" : ""}" id="kpi-goal-card" ${canWrite() ? 'role="button" tabindex="0" title="Editar reto anual de lectura"' : ""}>
-          <div class="kpi-head">
-            <span class="kpi-label">Reto ${curYr}</span>
-            ${canWrite() ? `<span class="kpi-chip">Editar</span>` : `<span class="kpi-chip">${pct} %</span>`}
-          </div>
-          <div class="kpi-goal-body">
-            ${buildGoalRingSvg(readThisYear, goalTarget, expectedPct)}
-            <div class="kpi-goal-stats">
-              <div class="kpi-val">${readThisYear}<span class="kpi-goal-denom">/${goalTarget}</span></div>
-              <div class="kpi-goal-pace${readThisYear >= goalTarget ? " is-pos" : ""}">${esc(paceText)}</div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else if (canWrite()) {
-      goalCardHtml = `
-        <div class="kpi-item kpi-goal is-clickable" id="kpi-goal-card" role="button" tabindex="0" title="Definir reto anual de lectura">
-          <div class="kpi-head">
-            <span class="kpi-label">Reto ${curYr}</span>
-            <span class="kpi-chip">Fijar</span>
-          </div>
-          <div class="kpi-goal-body">
-            <svg class="goal-ring-svg is-unset" viewBox="0 0 56 56" aria-hidden="true">
-              <circle class="goal-ring-track is-dashed" cx="28" cy="28" r="22" />
-              <path d="M28 21v14M21 28h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            </svg>
-            <div class="kpi-goal-stats">
-              <div class="kpi-val">${readThisYear}</div>
-              <div class="kpi-goal-pace">Definir meta anual →</div>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    const shelfSub = readingNow.length
-      ? `${toRead.length} por leer · ${readingNow.length} en curso`
-      : `${toRead.length} por leer`;
-
+    const queue = state.books.filter(b => b.shelf === "to-read").length;
+    const rated = read.map(b => b.decimal_rating || b.my_rating).filter(Boolean);
+    const avg = rated.length ? rated.reduce((n, r) => n + r, 0) / rated.length : null;
+    const pages = read.reduce((n, b) => n + (b.pages || 0), 0);
+    const year = String(new Date().getFullYear());
+    const count = read.filter(b => b.date_read?.startsWith(year)).length;
+    const goal = Number(state.readingGoals[year] || 0);
+    const facts = [
+      read.length ? `${read.length} ${read.length === 1 ? "leído" : "leídos"}` : "",
+      queue ? `${queue} por leer` : "",
+      pages ? `${pages.toLocaleString("es-ES")} págs.` : "",
+      avg ? `${avg.toLocaleString("es-ES", { maximumFractionDigits: 2 })} ★` : "",
+    ].filter(Boolean);
     $("#library-kpis").innerHTML = `
-      <div class="kpi-item">
-        <div class="kpi-head">
-          <span class="kpi-label">Leídos</span>
-          ${readThisYear > 0 ? `<span class="kpi-chip is-accent">+${readThisYear} en ${curYr}</span>` : ""}
-        </div>
-        <div class="kpi-val">${read.length}</div>
-        <div class="kpi-viz">${yearlyBarsHtml}</div>
-        <div class="kpi-sub">${esc(shelfSub)}</div>
+      <div>
+        <h1>${state.auth.user ? "Mi biblioteca" : "Biblioteca"}</h1>
+        <div class="library-figures">${facts.map(t => `<span>${t}</span>`).join("")}</div>
       </div>
-
-      <div class="kpi-item">
-        <div class="kpi-head">
-          <span class="kpi-label">Páginas</span>
-          ${avgPages > 0 ? `<span class="kpi-chip">Ø ${avgPages} p.</span>` : ""}
-        </div>
-        <div class="kpi-val">${totalPages.toLocaleString("es-ES")}</div>
-        <div class="kpi-viz">${pagesHistHtml}</div>
-        <div class="kpi-sub">${esc(pagesSub)}</div>
-      </div>
-
-      <div class="kpi-item">
-        <div class="kpi-head">
-          <span class="kpi-label">Nota media</span>
-          <span class="kpi-chip">${rated.length} val.</span>
-        </div>
-        <div class="kpi-rating-hero">${avgStarsHtml}</div>
-        <div class="kpi-viz">${ratingHistHtml}</div>
-        <div class="kpi-sub">${reviewed} reseñas propias</div>
-      </div>
-
-      <div class="kpi-item">
-        <div class="kpi-head">
-          <span class="kpi-label">Subrayados</span>
-          <span class="kpi-chip">${booksWithHl} libros</span>
-        </div>
-        <div class="kpi-val">${totalHl.toLocaleString("es-ES")}</div>
-        <div class="kpi-viz">${hlColorBarHtml}</div>
-        <div class="kpi-sub">${totalNotes} apuntes${totalHl ? ` (${notesPct} %)` : ""}</div>
-      </div>
-
-      <div class="kpi-item">
-        <div class="kpi-head">
-          <span class="kpi-label">Horas Kobo</span>
-          ${avgPph ? `<span class="kpi-chip">${avgPph} p./h</span>` : ""}
-        </div>
-        <div class="kpi-val">${Math.round(totalHours)} h</div>
-        <div class="kpi-viz">${circadianHtml}</div>
-        <div class="kpi-sub">${esc(koboSub)}</div>
-      </div>
-
-      ${goalCardHtml}
-    `;
-
-    const goalCard = $("#kpi-goal-card");
-    if (goalCard && canWrite()) {
-      const openGoal = () => openGoalModal(curYr, goalTarget);
-      goalCard.addEventListener("click", openGoal);
-      goalCard.addEventListener("keydown", e => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openGoal(); }
-      });
-    }
+      ${goal || canWrite() ? `
+        <button type="button" class="library-goal" id="kpi-goal-card" ${canWrite() ? "" : "disabled"}>
+          ${goal ? buildGoalRingSvg(count, goal, 0) : ""}
+          <span>Reto ${year}<strong>${goal ? count + " de " + goal : "Fijar meta"}</strong></span>
+        </button>` : ""}`;
+    if (canWrite() && $("#kpi-goal-card")) $("#kpi-goal-card").onclick = () => openGoalModal(year, goal);
   }
 
   function renderReadingNowStrip() {
@@ -1217,7 +965,7 @@
       if (onlyHl && !b.highlight_count) return false;
       if (onlyNotes && !b.note_count) return false;
       if (onlyRev && !(b.my_review || "").trim()) return false;
-      if (onlyNoCover && !(b.cover_missing || !b.cover_path)) return false;
+      if (onlyNoCover && buildCoverSrc(b.cover_path, b.id)) return false;
       if (rating !== "") {
         const r = b.decimal_rating || b.my_rating || 0;
         if (rating === "0" && r > 0) return false;
@@ -1227,7 +975,7 @@
         if (rating === "2" && (r === 0 || r > 2.6)) return false;
       }
       if (q) {
-        const hay = `${b.title} ${b.author} ${b.publisher || ""} ${b.primary_genre || ""} ${b.my_review || ""} ${b.synopsis || ""} ${(b.custom_shelves || []).join(" ")}`.toLowerCase();
+        const hay = b._searchHay || `${b.title} ${b.author} ${b.publisher || ""} ${b.primary_genre || ""} ${b.my_review || ""} ${b.synopsis || ""} ${(b.custom_shelves || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1235,7 +983,7 @@
 
     const sorters = {
       date_desc: (a, b) => (b.date_read || b.date_added || "").localeCompare(a.date_read || a.date_added || ""),
-      rating_desc: (a, b) => (b.decimal_rating || 0) - (a.decimal_rating || 0) || (getCommunityRating(b) || 0) - (getCommunityRating(a) || 0),
+      rating_desc: (a, b) => (b.decimal_rating || b.my_rating || 0) - (a.decimal_rating || a.my_rating || 0) || (getCommunityRating(b) || 0) - (getCommunityRating(a) || 0),
       highlights_desc: (a, b) => (b.highlight_count || 0) - (a.highlight_count || 0),
       density_desc: (a, b) => (b.highlight_density || 0) - (a.highlight_density || 0),
       hours_desc: (a, b) => (b.reading_seconds || 0) - (a.reading_seconds || 0),
@@ -1253,6 +1001,7 @@
   function renderLibrary() {
     updateActiveFilterBadge();
     const list = getFilteredBooks();
+    $("#library-empty-result").classList.toggle("hidden", !!list.length || (!state.books.length && canWrite()));
     $("#lib-count").textContent = `${list.length} libro${list.length === 1 ? "" : "s"}`;
 
     if (state.viewMode === "grid") {
@@ -1320,15 +1069,6 @@
           </article>
         `;
       }).join("");
-      $$("#library-grid .book-card").forEach(el => {
-        el.addEventListener("click", () => openBookDetail(el.dataset.book));
-        el.addEventListener("keydown", e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openBookDetail(el.dataset.book);
-          }
-        });
-      });
     } else {
       $("#library-grid").classList.add("hidden");
       $("#library-table-wrap").classList.remove("hidden");
@@ -1357,21 +1097,22 @@
           </tr>
         `;
       }).join("");
-      $$("#library-table-body tr").forEach(el => {
-        el.addEventListener("click", () => openBookDetail(el.dataset.book));
-        el.addEventListener("keydown", e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openBookDetail(el.dataset.book);
-          }
-        });
-      });
     }
   }
 
   /* ==================== BOOK DETAIL MODAL ==================== */
   async function openBookDetail(bookId, { skipHash = false } = {}) {
-    const book = await apiGet(`/api/books/${encodeURIComponent(bookId)}`);
+    const seq = ++state.bookDetailSeq;
+    let book;
+    try {
+      book = await apiGet(`/api/books/${encodeURIComponent(bookId)}`);
+    } catch (err) {
+      if (seq === state.bookDetailSeq) {
+        showToast(err?.message || "No se pudo cargar la ficha del libro");
+      }
+      return;
+    }
+    if (seq !== state.bookDetailSeq) return;
     state.activeBook = book;
     state.detailFilterColor = "";
     state.detailOnlyNotes = false;
@@ -1389,6 +1130,7 @@
   }
 
   function closeBookModal({ skipHash = false } = {}) {
+    state.bookDetailSeq++;
     $("#book-modal").classList.add("hidden");
     $("#book-modal").setAttribute("aria-hidden", "true");
     document.body.style.overflow = "";
@@ -1530,10 +1272,9 @@
     });
 
     // Strictly book-level objective facts (no personal shelf/platform here)
-    const bookFacts = [
-      `<span>${esc(b.primary_genre || "Sin género")}</span>`,
-      `<span>${b.is_fiction === 0 ? "No ficción" : "Ficción"}</span>`,
-    ];
+    const bookFacts = [];
+    if (b.primary_genre) bookFacts.push(`<span>${esc(b.primary_genre)}</span>`);
+    if (b.is_fiction != null) bookFacts.push(`<span>${b.is_fiction === 0 ? "No ficción" : "Ficción"}</span>`);
     if (b.pages) {
       bookFacts.push(`<span class="mono">${b.pages} págs.</span>`);
     }
@@ -1576,9 +1317,15 @@
     })();
 
     const hlCountText = `${filteredHls.length}${filteredHls.length !== hls.length ? ` de ${hls.length}` : ""}`;
-    const emptyHlText = hls.length === 0
-      ? "Sin anotaciones todavía."
-      : "No hay anotaciones que coincidan con el filtro.";
+    const community = [
+      ["Goodreads", b.average_rating],
+      ["Hardcover", b.hc_rating, b.hc_ratings_count],
+      ["Open Library", b.ol_rating, b.ol_ratings_count],
+      ["Google Books", b.gb_rating, b.gb_ratings_count],
+    ].filter(([, score]) => score > 0);
+    if (community.length > 1 && b.consensus_rating) community.push(["Media", b.consensus_rating]);
+    const hasGoodreads = /^\d+$/.test(b.goodreads_id || "");
+    const hasCommunity = community.length > 0 || hasGoodreads;
 
     $("#modal-body").innerHTML = `
       <!-- ==================== CABECERA: IDENTIDAD DEL LIBRO ==================== -->
@@ -1611,7 +1358,7 @@
               <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M6.5 3.5H3.75A1.25 1.25 0 0 0 2.5 4.75v7.5A1.25 1.25 0 0 0 3.75 13.5h7.5a1.25 1.25 0 0 0 1.25-1.25V9.5M9.5 2.5h4v4M7 9l6.5-6.5" />
               </svg>
-              <span>${b.goodreads_id ? "Reseñas en Goodreads" : "Buscar en Goodreads"}</span>
+              <span>${b.goodreads_id ? "Goodreads" : "Buscar en Goodreads"}</span>
             </a>
             ${b.hc_slug ? `
             <a class="ext-link-pill" target="_blank" rel="noopener" href="https://hardcover.app/books/${esc(b.hc_slug)}">
@@ -1620,12 +1367,22 @@
               </svg>
               <span>Hardcover</span>
             </a>` : ""}
+            <button type="button" class="ext-link-pill" id="btn-bookdive-neighbors" title="Explorar libros parecidos en BookDive">
+              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.25" />
+                <circle cx="3" cy="4" r="1.25" />
+                <circle cx="13" cy="4.5" r="1.25" />
+                <circle cx="12.5" cy="12.5" r="1.25" />
+                <path d="M6.2 6.6 4.1 4.9M9.9 6.8l2-1.4M9.5 9.6l2.1 2" />
+              </svg>
+              <span>Libros parecidos</span>
+            </button>
           </div>
         </div>
       </header>
 
       <!-- ==================== ZONA 1: SOBRE EL LIBRO ==================== -->
-      <section class="detail-zone zone-book" aria-label="Información del libro">
+      <section class="detail-zone zone-book${writable || synopsisText || hasCommunity ? "" : " hidden"}" aria-label="Información del libro">
         <div class="detail-zone-head">
           <div class="detail-zone-title-wrap">
             <svg class="ico zone-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1633,11 +1390,11 @@
               <path d="M8 3v10.25" />
             </svg>
             <span class="detail-zone-title">Sobre el libro</span>
-            <span class="detail-zone-sub">Sinopsis y valoración de la comunidad</span>
+
           </div>
         </div>
 
-        <div class="detail-section section-synopsis">
+        <div class="detail-section section-synopsis${!writable && !synopsisText ? " hidden" : ""}">
           <h3>
             <span>Sinopsis</span>
             ${writable && !synopsisText ? `
@@ -1651,56 +1408,30 @@
           ${synopsisText ? `
             <div class="synopsis-text ${synopsisIsLong ? "is-clamped" : ""}" id="detail-synopsis-body">${esc(synopsisText)}</div>
             ${synopsisIsLong ? `<button type="button" class="text-btn mt-8" id="btn-toggle-synopsis">Leer sinopsis completa</button>` : ""}
-          ` : `
-            <div class="empty-inline-row">
-              <p class="muted text-sm" id="detail-synopsis-empty">Sin sinopsis guardada todavía.</p>
-              ${!writable ? `<a class="text-btn" target="_blank" rel="noopener" href="${esc(grReviewsUrl)}">Consultar en Goodreads ↗</a>` : ""}
-            </div>
-          `}
+          ` : ""}
         </div>
 
-        <div class="detail-section section-community">
+        <div class="detail-section section-community${hasCommunity ? "" : " hidden"}">
           <h3>
             <span>Comunidad</span>
-            <div class="row-actions">
+            <div class="row-actions${hasGoodreads ? "" : " hidden"}">
               <button type="button" class="btn-secondary btn-sm" id="btn-toggle-gr-reviews" aria-expanded="false" aria-controls="gr-reviews-panel">
                 <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M2.75 3.5h10.5a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3.25 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" />
                 </svg>
-                <span>Ver reseñas de Goodreads</span>
+                <span>Reseñas en Goodreads</span>
               </button>
-              <a class="btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(grReviewsUrl)}" title="Abrir en Goodreads">Goodreads ↗</a>
+
             </div>
           </h3>
 
-          <div class="multi-ratings-bar">
-            <div class="mr-chip">
-              <span class="mr-src">Goodreads</span>
-              <span class="mr-val">${b.average_rating || "—"}</span>
-              <span class="mr-sub">${b.average_rating ? "Media comunidad" : "Sin datos"}</span>
-            </div>
-            <div class="mr-chip">
-              <span class="mr-src">Hardcover</span>
-              <span class="mr-val">${b.hc_rating || "—"}</span>
-              <span class="mr-sub">${b.hc_ratings_count ? b.hc_ratings_count.toLocaleString("es-ES") + " votos" : "Sin votos"}</span>
-            </div>
-            <div class="mr-chip">
-              <span class="mr-src">Open Library</span>
-              <span class="mr-val">${b.ol_rating || "—"}</span>
-              <span class="mr-sub">${b.ol_ratings_count ? b.ol_ratings_count.toLocaleString("es-ES") + " votos" : "Sin datos"}</span>
-            </div>
-            <div class="mr-chip">
-              <span class="mr-src">Google Books</span>
-              <span class="mr-val">${b.gb_rating || "—"}</span>
-              <span class="mr-sub">${b.gb_ratings_count ? b.gb_ratings_count.toLocaleString("es-ES") + " votos" : "Sin datos"}</span>
-            </div>
-            <div class="mr-chip">
-              <span class="mr-src">Consenso</span>
-              <span class="mr-val">${b.consensus_rating || "—"}</span>
-              <span class="mr-sub">Media externa</span>
-            </div>
-          </div>
-
+          ${community.length ? `
+            <div class="multi-ratings-bar">
+              ${community.map(([source, score, votes]) => `
+                <span class="community-rating" title="${votes ? votes.toLocaleString("es-ES") + " votos" : source}">
+                  ${source} <strong>${Number(score).toLocaleString("es-ES", { maximumFractionDigits: 2 })}</strong>
+                </span>`).join("")}
+            </div>` : ""}
           <div id="gr-reviews-panel" class="gr-reviews-panel hidden"></div>
         </div>
       </section>
@@ -1711,10 +1442,10 @@
           <div class="detail-zone-title-wrap">
             <span class="zone-dot" aria-hidden="true"></span>
             <span class="detail-zone-title">Mi lectura</span>
-            <span class="detail-zone-sub">Tu valoración, reseña, diario y anotaciones</span>
+
           </div>
           <div class="row-actions">
-            ${writable && b.hc_book_id ? `<button type="button" class="btn-ghost btn-sm" id="btn-hc-sync-book">${esc(hcSyncLabel)}</button>` : ""}
+            ${writable && state.auth.hardcover && b.hc_book_id ? `<button type="button" class="btn-ghost btn-sm" id="btn-hc-sync-book">${esc(hcSyncLabel)}</button>` : ""}
             ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-edit-book">Editar ficha</button>` : ""}
             ${writable && isManualBook ? `<button type="button" class="btn-danger-link" id="btn-delete-book">Eliminar libro</button>` : ""}
           </div>
@@ -1722,35 +1453,31 @@
 
         <div class="detail-section section-personal-summary">
           <div class="detail-metrics personal-metrics">
-            <div class="metric-box">
-              <div class="m-lbl">Tu nota</div>
+            ${b.decimal_rating || b.my_rating ? `<div class="metric-box">
+              <div class="m-lbl">Mi nota</div>
               <div class="m-val-row">
                 <span class="m-val is-accent">${formatRating(b)}</span>
                 ${deltaStr ? `<span class="m-delta" title="Diferencia respecto a la media externa">Δ ${deltaStr}</span>` : ""}
               </div>
               ${(b.decimal_rating || b.my_rating) ? `<div class="m-stars">${buildRatingStarsHtml(b.decimal_rating || b.my_rating, { size: "sm", title: `Tu nota: ${formatRating(b)} / 5` })}</div>` : ""}
-            </div>
+            </div>` : ""}
             <div class="metric-box">
               <div class="m-lbl">Estado</div>
               <div class="m-val text-sm">${esc(shelfLabel(b.shelf))}</div>
             </div>
-            <div class="metric-box">
+            ${b.platform ? `<div class="metric-box">
               <div class="m-lbl">Formato</div>
-              <div class="m-val text-sm">${esc(b.platform || "Físico")}</div>
-            </div>
-            <div class="metric-box">
+              <div class="m-val text-sm">${esc(b.platform)}</div>
+            </div>` : ""}
+            ${readDateDisplay !== "—" ? `<div class="metric-box">
               <div class="m-lbl">Fechas</div>
               <div class="m-val text-sm">${esc(readDateDisplay)}</div>
-            </div>
+            </div>` : ""}
             ${b.reading_seconds > 600 ? `
               <div class="metric-box">
                 <div class="m-lbl">Tiempo Kobo</div>
                 <div class="m-val">${formatHours(b.reading_seconds)}</div>
               </div>` : ""}
-            <div class="metric-box">
-              <div class="m-lbl">Anotaciones / Diario</div>
-              <div class="m-val">${hls.length} / ${progs.length}</div>
-            </div>
           </div>
 
           ${customTags.length ? `
@@ -1771,7 +1498,12 @@
               <div>
                 <label>Formato</label>
                 <select name="platform">
-                  ${["Físico", "Kobo", "Google Play Libros", "Kobo + Play Libros", "Digital"].map(p => `<option value="${p}" ${b.platform === p ? "selected" : ""}>${p}</option>`).join("")}
+                  <option value="">Sin especificar</option>
+                  ${(() => {
+                    const opts = ["Físico", "Kobo", "Google Play Libros", "Kobo + Play Libros", "Digital", "Audiolibro"];
+                    if (b.platform && !opts.includes(b.platform)) opts.push(b.platform);
+                    return opts.map(p => `<option value="${esc(p)}" ${b.platform === p ? "selected" : ""}>${esc(p)}</option>`).join("");
+                  })()}
                 </select>
               </div>
               <div>
@@ -1783,13 +1515,24 @@
               <div>
                 <label>Temática principal</label>
                 <select name="primary_genre">
-                  ${getGenreOptions().map(g => `<option value="${esc(g)}" ${b.primary_genre === g ? "selected" : ""}>${esc(g)}</option>`).join("")}
+                  <option value="">Sin clasificar</option>
+                  ${(() => {
+                    const gOpts = [...getGenreOptions()];
+                    if (b.primary_genre && !gOpts.includes(b.primary_genre)) gOpts.push(b.primary_genre);
+                    return gOpts.map(g => `<option value="${esc(g)}" ${b.primary_genre === g ? "selected" : ""}>${esc(g)}</option>`).join("");
+                  })()}
                 </select>
               </div>
               <div>
                 <label>Idioma de lectura</label>
                 <select name="language">
-                  ${[["es", "Español (ES)"], ["en", "Inglés (EN)"], ["ca", "Catalán (CA)"], ["fr", "Francés (FR)"], ["pt", "Portugués (PT)"]].map(([code, lbl]) => `<option value="${code}" ${(b.language || "es") === code ? "selected" : ""}>${lbl}</option>`).join("")}
+                  <option value="">Sin especificar</option>
+                  ${(() => {
+                    const lOpts = [["es", "Español (ES)"], ["en", "Inglés (EN)"], ["ca", "Catalán (CA)"], ["fr", "Francés (FR)"], ["pt", "Portugués (PT)"]];
+                    const curLang = (b.language || "").toLowerCase();
+                    if (curLang && !lOpts.some(([code]) => code === curLang)) lOpts.push([curLang, curLang.toUpperCase()]);
+                    return lOpts.map(([code, lbl]) => `<option value="${esc(code)}" ${curLang === code ? "selected" : ""}>${esc(lbl)}</option>`).join("");
+                  })()}
                 </select>
               </div>
               <div>
@@ -1800,11 +1543,11 @@
             <div class="form-grid-3">
               <div>
                 <label>Fecha de inicio</label>
-                <input type="date" name="date_started" value="${(b.date_started || "").slice(0, 10)}" />
+                <input type="date" name="date_started" value="${esc((b.date_started || "").slice(0, 10))}" />
               </div>
               <div>
                 <label>Fecha de lectura</label>
-                <input type="date" name="date_read" value="${(b.date_read || "").slice(0, 10)}" />
+                <input type="date" name="date_read" value="${esc((b.date_read || "").slice(0, 10))}" />
               </div>
               <div>
                 <label>Etiquetas / estanterías</label>
@@ -1815,7 +1558,7 @@
             <textarea name="my_review" placeholder="Escribe o actualiza tu reseña personal…">${esc(b.my_review || "")}</textarea>
             <label>Sinopsis</label>
             <textarea name="synopsis" class="textarea-sm" placeholder="Sinopsis del libro…">${esc(b.synopsis || "")}</textarea>
-            <label>Notas privadas (ocultas para visitantes en modo solo lectura)</label>
+            <label>Notas privadas</label>
             <textarea name="private_notes" class="textarea-sm" placeholder="Apuntes privados solo visibles para ti…">${esc(b.private_notes || "")}</textarea>
             <div class="row-actions-end">
               <button type="button" class="btn-secondary btn-sm" id="btn-cancel-edit-book">Cancelar</button>
@@ -1824,7 +1567,7 @@
           </form>` : ""}
         </div>
 
-        <div class="detail-section section-review">
+        <div class="detail-section section-review${!writable && !b.my_review ? " hidden" : ""}">
           <h3>
             <span>Reseña</span>
             <div class="row-actions">
@@ -1838,13 +1581,13 @@
               ${writable ? `<button type="button" class="btn-ghost btn-sm" id="btn-edit-review-quick">${(b.my_review || "").trim() ? "Editar reseña" : "Escribir reseña"}</button>` : ""}
             </div>
           </h3>
-          <div class="review-text">${(b.my_review || "").trim() ? esc(b.my_review) : '<span class="muted">Sin reseña todavía.</span>'}</div>
+          ${(b.my_review || "").trim() ? `<div class="review-text">${esc(b.my_review)}</div>` : ""}
         </div>
 
         ${(progs.length || writable) ? `
           <div class="detail-section section-diary">
             <h3>
-              <span class="section-heading-with-count">Diario <span class="section-count">${progs.length}</span></span>
+              <span class="section-heading-with-count">Diario ${progs.length ? `<span class="section-count">${progs.length}</span>` : ""}</span>
               ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-add-prog">Añadir avance</button>` : ""}
             </h3>
             ${writable ? `
@@ -1877,16 +1620,16 @@
                   ${(p.note_text || "").trim() ? `<div class="prog-body">${esc(p.note_text)}</div>` : `<div class="muted text-xs">Actualización de progreso registrada</div>`}
                 </div>
               `).join("")}
-            </div>` : `<p class="muted text-sm">Aún no hay entradas en el diario.</p>`}
+            </div>` : ""}
           </div>` : ""}
 
-        <div class="detail-section section-notes">
+        <div class="detail-section section-notes${!writable && !hls.length ? " hidden" : ""}">
           <h3>
-            <span class="section-heading-with-count">Anotaciones <span class="section-count" id="detail-hl-count">${hlCountText}</span></span>
-            ${writable ? `<button type="button" class="btn-primary btn-sm" id="btn-toggle-add-hl">Añadir cita manual</button>` : ""}
+            <span class="section-heading-with-count">Anotaciones <span class="section-count" id="detail-hl-count">${hls.length ? hlCountText : ""}</span></span>
+            ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-add-hl">Añadir cita</button>` : ""}
           </h3>
 
-          ${buildHeatmapBar(hls)}
+          ${hls.length ? buildHeatmapBar(hls) : ""}
 
           <form id="form-add-hl" class="inline-form hidden">
             <div class="ocr-box">
@@ -1952,7 +1695,7 @@
             </div>` : ""}
 
           <div id="detail-hl-list" class="stack-md mt-12">
-            ${filteredHls.length ? filteredHls.map(renderHighlightCardInDetail).join("") : `<p class="muted text-sm">${esc(emptyHlText)}</p>`}
+            ${filteredHls.length ? filteredHls.map(renderHighlightCardInDetail).join("") : hls.length ? `<p class="muted text-sm">Ninguna anotación coincide.</p>` : ""}
           </div>
         </div>
 
@@ -1960,7 +1703,7 @@
           <div class="detail-section section-private">
             <h3>
               <span>Notas privadas</span>
-              <span class="section-count">Solo admin</span>
+              <span class="section-count">Solo tú</span>
             </h3>
             <div class="review-text">${esc(b.private_notes)}</div>
           </div>` : ""}
@@ -1987,11 +1730,13 @@
           const r = await fetch(`/api/books/${encodeURIComponent(b.id)}/fetch-synopsis`, { method: "POST" });
           const j = await r.json().catch(() => ({}));
           if (r.ok && j.ok && j.synopsis) {
-            state.activeBook.synopsis = j.synopsis;
             const inList = state.books.find(x => x.id === b.id);
             if (inList) inList.synopsis = j.synopsis;
             showToast(`Sinopsis guardada (${j.source || "automática"})`);
-            renderBookModal();
+            if (state.activeBook?.id === b.id) {
+              state.activeBook.synopsis = j.synopsis;
+              renderBookModal();
+            }
           } else {
             showToast(j.error || "No se encontró sinopsis automática");
             synFetchBtn.disabled = false;
@@ -2069,7 +1814,7 @@
         const isNowOpen = !grPanel.classList.toggle("hidden");
         grToggleBtn.setAttribute("aria-expanded", String(isNowOpen));
         const lbl = grToggleBtn.querySelector("span");
-        if (lbl) lbl.textContent = isNowOpen ? "Ocultar reseñas" : "Ver reseñas de Goodreads";
+        if (lbl) lbl.textContent = isNowOpen ? "Ocultar reseñas" : "Reseñas en Goodreads";
         if (isNowOpen) {
           loadGoodreadsReviews(false);
         }
@@ -2080,6 +1825,11 @@
     const openBookShare = () => window.MiLibrotecaFeatures?.openShareBookModal(b);
     $("#btn-share-book-top")?.addEventListener("click", openBookShare);
     $("#btn-share-book-review")?.addEventListener("click", openBookShare);
+
+    $("#btn-bookdive-neighbors")?.addEventListener("click", () => {
+      closeBookModal();
+      window.BookDive?.openNeighbors(b.id);
+    });
 
     // Quick-edit review button opens the edit form and focuses the review textarea
     $("#btn-edit-review-quick")?.addEventListener("click", () => {
@@ -2141,7 +1891,9 @@
             const hcTag = hcUser ? ` @${hcUser}` : "";
             showToast(`Sincronizado en Hardcover${hcTag} (${j.hc_user_status}${j.hc_user_rating ? ", " + j.hc_user_rating : ""})`);
             await reloadLibrary();
-            await openBookDetail(b.id, { skipHash: true });
+            if (state.activeBook?.id === b.id) {
+              await openBookDetail(b.id, { skipHash: true });
+            }
           } else {
             showToast("Error Hardcover: " + (j.error || r.status));
             hcSyncBtn.disabled = false;
@@ -2160,37 +1912,57 @@
     $("#form-add-prog")?.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
+      if (subBtn) subBtn.disabled = true;
       const fd = new FormData(e.target);
       const payload = {
         page: fd.get("page"),
         percent: fd.get("percent"),
         note_text: fd.get("note_text"),
       };
-      const res = await fetch(`/api/books/${encodeURIComponent(b.id)}/progress`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        showToast("Avance guardado en el diario");
-        await reloadLibrary();
-        await openBookDetail(b.id, { skipHash: true });
-      } else {
-        const j = await res.json().catch(() => ({}));
-        showToast(j.error || "Indica página, porcentaje o comentario");
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(b.id)}/progress`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          showToast("Avance guardado en el diario");
+          await reloadLibrary();
+          if (state.activeBook?.id === b.id) {
+            await openBookDetail(b.id, { skipHash: true });
+          }
+        } else {
+          const j = await res.json().catch(() => ({}));
+          showToast(j.error || "Indica página, porcentaje o comentario");
+        }
+      } catch (_) {
+        showToast("Error de red al guardar el avance");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     });
 
-    $("#btn-delete-book")?.addEventListener("click", async () => {
+    $("#btn-delete-book")?.addEventListener("click", async e => {
       if (!canWrite() || !confirm(`¿Eliminar definitivamente «${b.title}» y sus citas manuales?`)) return;
-      const res = await fetch(`/api/books/${encodeURIComponent(b.id)}`, { method: "DELETE" });
-      if (res.ok) {
-        closeBookModal();
-        await reloadLibrary();
-        showToast("Libro manual eliminado");
-      } else {
-        const j = await res.json().catch(() => ({}));
-        showToast(j.error || "No se pudo eliminar el libro");
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(b.id)}`, { method: "DELETE" });
+        if (res.ok) {
+          closeBookModal();
+          await reloadLibrary();
+          showToast("Libro manual eliminado");
+        } else {
+          const j = await res.json().catch(() => ({}));
+          showToast(j.error || "No se pudo eliminar el libro");
+          btn.disabled = false;
+        }
+      } catch (_) {
+        showToast("Error de red al eliminar el libro");
+        btn.disabled = false;
       }
     });
 
@@ -2199,6 +1971,8 @@
     $("#form-edit-book")?.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
       const fd = new FormData(e.target);
       const payload = {
         shelf: fd.get("shelf"),
@@ -2217,18 +1991,40 @@
       const pg = fd.get("pages");
       if (pg && parseInt(pg, 10) > 0) payload.pages = parseInt(pg, 10);
 
-      const res = await fetch(`/api/books/${encodeURIComponent(b.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        showToast("Ficha guardada y Markdown actualizado");
-        await reloadLibrary();
-        await openBookDetail(b.id, { skipHash: true });
-      } else {
-        const j = await res.json().catch(() => ({}));
-        showToast(j.error || "No se pudieron guardar los cambios");
+      // Saving a review must not turn every imported field into a manual override.
+      for (const [field, value] of Object.entries(payload)) {
+        let previous;
+        if (field === "custom_shelves") previous = (b.custom_shelves || []).join(", ");
+        else if (field === "date_started" || field === "date_read") previous = (b[field] || "").slice(0, 10);
+        else if (field === "language") previous = (b[field] || "").toLowerCase();
+        else previous = b[field];
+        if ((value ?? "") === (previous ?? "")) delete payload[field];
+      }
+      if (!Object.keys(payload).length) {
+        e.target.classList.add("hidden");
+        return;
+      }
+      if (subBtn) subBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(b.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          showToast("Ficha guardada");
+          await reloadLibrary();
+          if (state.activeBook?.id === b.id) {
+            await openBookDetail(b.id, { skipHash: true });
+          }
+        } else {
+          const j = await res.json().catch(() => ({}));
+          showToast(j.error || "No se pudieron guardar los cambios");
+        }
+      } catch (_) {
+        showToast("Error de red al guardar los cambios");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     });
 
@@ -2240,6 +2036,8 @@
     $("#form-add-hl")?.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
       const fd = new FormData(e.target);
       const rawQuote = (fd.get("quote") || "").trim();
       const chunks = rawQuote.includes("\n---\n")
@@ -2258,18 +2056,27 @@
         ? { items: chunks.map((q, i) => ({ ...baseMeta, quote: q, note: i === 0 ? baseMeta.note : "" })) }
         : { ...baseMeta, quote: chunks[0] || "" };
 
-      const res = await fetch(`/api/books/${encodeURIComponent(b.id)}/highlights`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        showToast(chunks.length > 1 ? `${chunks.length} citas guardadas en SQLite y Markdown` : "Subrayado guardado en SQLite y Vault Markdown");
-        await reloadLibrary();
-        await openBookDetail(b.id, { skipHash: true });
-      } else {
-        const j = await res.json().catch(() => ({}));
-        showToast(j.error || "Escribe al menos una cita o un apunte");
+      if (subBtn) subBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/books/${encodeURIComponent(b.id)}/highlights`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          showToast(chunks.length > 1 ? `${chunks.length} citas guardadas en SQLite y Markdown` : "Subrayado guardado en SQLite y Vault Markdown");
+          await reloadLibrary();
+          if (state.activeBook?.id === b.id) {
+            await openBookDetail(b.id, { skipHash: true });
+          }
+        } else {
+          const j = await res.json().catch(() => ({}));
+          showToast(j.error || "Escribe al menos una cita o un apunte");
+        }
+      } catch (_) {
+        showToast("Error de red al guardar el subrayado");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     });
 
@@ -2279,7 +2086,8 @@
     if (dSearch) {
       dSearch.addEventListener("input", e => {
         state.detailSearch = e.target.value;
-        updateDetailHighlightsList();
+        clearTimeout(state.detailSearchTimer);
+        state.detailSearchTimer = setTimeout(updateDetailHighlightsList, 120);
       });
     }
     $$(".detail-col-pill").forEach(btn => btn.addEventListener("click", () => {
@@ -2326,17 +2134,43 @@
   function bindDetailHighlightListEvents(b) {
     const listEl = $("#detail-hl-list");
     if (!listEl) return;
-    window.MiLibrotecaFeatures?.bindHighlightActions(listEl, async () => {
+    window.MiLibrotecaFeatures?.bindHighlightActions(listEl, async info => {
+      if (info?.kind === "favorite" && state.activeBook?.id === b.id) {
+        const hl = (state.activeBook.highlights || []).find(x => x.id === info.hlId);
+        if (hl) hl.is_favorite = info.is_favorite ? 1 : 0;
+        state.quotesOffset = 0;
+        return;
+      }
+      if (info?.kind === "tags" && state.activeBook?.id === b.id) {
+        const hl = (state.activeBook.highlights || []).find(x => x.id === info.hlId);
+        if (hl) hl.tags = info.tags || [];
+        updateDetailHighlightsList();
+        await reloadLibrary();
+        return;
+      }
       await reloadLibrary();
-      await openBookDetail(b.id, { skipHash: true });
+      if (state.activeBook?.id === b.id) {
+        await openBookDetail(b.id, { skipHash: true });
+      }
     });
     listEl.querySelectorAll(".btn-del-hl").forEach(btn => btn.addEventListener("click", async () => {
-      if (!confirm("¿Eliminar este subrayado manual?")) return;
-      const res = await fetch(`/api/highlights/${encodeURIComponent(btn.dataset.hl)}`, { method: "DELETE" });
-      if (res.ok) {
-        showToast("Subrayado manual eliminado");
-        await reloadLibrary();
-        await openBookDetail(b.id, { skipHash: true });
+      if (btn.disabled || !confirm("¿Eliminar este subrayado manual?")) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/highlights/${encodeURIComponent(btn.dataset.hl)}`, { method: "DELETE" });
+        if (res.ok) {
+          showToast("Subrayado manual eliminado");
+          await reloadLibrary();
+          if (state.activeBook?.id === b.id) {
+            await openBookDetail(b.id, { skipHash: true });
+          }
+        } else {
+          showToast("No se pudo eliminar el subrayado");
+          btn.disabled = false;
+        }
+      } catch (_) {
+        showToast("Error de red al eliminar el subrayado");
+        btn.disabled = false;
       }
     }));
     listEl.querySelectorAll(".btn-edit-hl").forEach(btn => btn.addEventListener("click", () => {
@@ -2351,27 +2185,38 @@
     listEl.querySelectorAll(".form-edit-hl").forEach(form => form.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = form.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
       const hlId = form.dataset.hl;
       const fd = new FormData(form);
-      const res = await fetch(`/api/highlights/${encodeURIComponent(hlId)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          quote: fd.get("quote"),
-          note: fd.get("note"),
-          page_number: fd.get("page_number"),
-          chapter: fd.get("chapter"),
-          color: fd.get("color"),
-        }),
-      });
-      if (res.ok) {
-        state.editingHighlightId = null;
-        showToast("Cita manual actualizada");
-        await reloadLibrary();
-        await openBookDetail(b.id, { skipHash: true });
-      } else {
-        const j = await res.json().catch(() => ({}));
-        showToast(j.error || "No se pudo actualizar la cita");
+      if (subBtn) subBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/highlights/${encodeURIComponent(hlId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            quote: fd.get("quote"),
+            note: fd.get("note"),
+            page_number: fd.get("page_number"),
+            chapter: fd.get("chapter"),
+            color: fd.get("color"),
+          }),
+        });
+        if (res.ok) {
+          state.editingHighlightId = null;
+          showToast("Cita manual actualizada");
+          await reloadLibrary();
+          if (state.activeBook?.id === b.id) {
+            await openBookDetail(b.id, { skipHash: true });
+          }
+        } else {
+          const j = await res.json().catch(() => ({}));
+          showToast(j.error || "No se pudo actualizar la cita");
+        }
+      } catch (_) {
+        showToast("Error de red al actualizar la cita");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     }));
   }
@@ -2414,12 +2259,12 @@
               ${esc(h.note)}
             </div>` : ""}
           <div class="hl-meta">
-            <span>${sourceLabel(h.source)}</span>
+            <span>${esc(sourceLabel(h.source))}</span>
             ${h.chapter ? `<span>${esc(h.chapter)}</span>` : ""}
             ${pg ? `<span>${pg}</span>` : ""}
             ${pct ? `<span>${pct}</span>` : ""}
             ${dt ? `<span>${esc(dt)}</span>` : ""}
-            ${h.source_url ? `<a class="hl-book-link" target="_blank" rel="noopener" href="${esc(h.source_url)}">Play Libros ↗</a>` : ""}
+            ${safeHttpUrl(h.source_url) ? `<a class="hl-book-link" target="_blank" rel="noopener noreferrer" href="${esc(safeHttpUrl(h.source_url))}">Play Libros ↗</a>` : ""}
             ${canWrite() && h.source === "manual" ? `<button type="button" class="text-btn btn-edit-hl" data-hl="${esc(h.id)}" style="font-size:12px">Editar</button>` : ""}
             ${canWrite() && h.source === "manual" ? `<button type="button" class="btn-danger-link btn-del-hl" data-hl="${esc(h.id)}">Borrar</button>` : ""}
           </div>
@@ -2461,104 +2306,124 @@
   async function loadQuotes(reset = true) {
     if (reset) state.quotesOffset = 0;
     const src = $("#q-source").value;
+    const revision = state.quotesRevision = (state.quotesRevision || 0) + 1;
+    $("#view-quotes").classList.toggle("showing-diary", src === "goodreads_gdpr");
+    $("#q-search").placeholder = src === "goodreads_gdpr" ? "Buscar en el diario" : "Buscar citas o apuntes";
 
-    if (src === "goodreads_gdpr") {
+    try {
+      if (src === "goodreads_gdpr") {
+        const params = new URLSearchParams();
+        const q = ($("#q-search").value || "").trim();
+        if (q) params.set("q", q);
+        if ($("#q-has-note").checked) params.set("has_note", "1");
+        const data = await apiGet(`/api/progress?${params.toString()}`);
+        if (revision !== state.quotesRevision) return;
+        state.quotesTotal = data.total || 0;
+        $("#q-count").textContent = `${state.quotesTotal} entrada${state.quotesTotal === 1 ? "" : "s"} de diario`;
+        $("#quotes-list").innerHTML = (data.items || []).map(p => `
+          <article class="hl-card hl-color-accent">
+            <div class="hl-quote">${(p.note_text || "").trim() ? esc(p.note_text) : '<span class="muted">Registro de progreso sin nota</span>'}</div>
+            <div class="hl-meta">
+              <a class="hl-book-link" data-book="${esc(p.book_id)}">${esc(p.book_title)}</a>
+              <span>— ${esc(p.book_author)}</span>
+              ${p.page != null ? `<span>Pág. ${p.page}</span>` : ""}
+              ${p.percent != null ? `<span>${p.percent} %</span>` : ""}
+              ${p.created_at ? `<span>${esc(p.created_at.replace("T", " ").slice(0, 16))}</span>` : ""}
+              <span>${p.source === "goodreads_gdpr" ? "Goodreads" : "Diario"}</span>
+            </div>
+          </article>
+        `).join("") || `<p class="muted">No hay entradas que coincidan.</p>`;
+        $$("#quotes-list .hl-book-link").forEach(a => a.addEventListener("click", () => openBookDetail(a.dataset.book)));
+        $("#btn-quotes-more").classList.add("hidden");
+        return;
+      }
+
       const params = new URLSearchParams();
       const q = ($("#q-search").value || "").trim();
       if (q) params.set("q", q);
+      if (state.quotesColor) params.set("color", state.quotesColor);
+      if (src) params.set("source", src);
+      const gen = $("#q-genre").value;
+      if (gen) params.set("genre", gen);
+      const yr = $("#q-year").value;
+      if (yr) params.set("year", yr);
+      const tag = $("#q-tag")?.value || "";
+      if (tag) params.set("tag", tag);
+      if ($("#q-only-fav")?.checked) params.set("favorite", "1");
       if ($("#q-has-note").checked) params.set("has_note", "1");
-      const data = await apiGet(`/api/progress?${params.toString()}`);
+      params.set("limit", "60");
+      params.set("offset", String(state.quotesOffset));
+
+      const data = await apiGet(`/api/highlights?${params.toString()}`);
+      if (revision !== state.quotesRevision) return;
       state.quotesTotal = data.total || 0;
-      $("#q-count").textContent = `${state.quotesTotal} entrada${state.quotesTotal === 1 ? "" : "s"} de diario`;
-      $("#quotes-list").innerHTML = (data.items || []).map(p => `
-        <article class="hl-card hl-color-accent">
-          <div class="hl-quote">${(p.note_text || "").trim() ? esc(p.note_text) : '<span class="muted">Registro de progreso sin nota</span>'}</div>
-          <div class="hl-meta">
-            <a class="hl-book-link" data-book="${esc(p.book_id)}">${esc(p.book_title)}</a>
-            <span>— ${esc(p.book_author)}</span>
-            ${p.page != null ? `<span>Pág. ${p.page}</span>` : ""}
-            ${p.percent != null ? `<span>${p.percent} %</span>` : ""}
-            ${p.created_at ? `<span>${esc(p.created_at.replace("T", " ").slice(0, 16))}</span>` : ""}
-            <span>Diario Goodreads</span>
-          </div>
-        </article>
-      `).join("") || `<p class="muted">No hay entradas que coincidan.</p>`;
-      $$("#quotes-list .hl-book-link").forEach(a => a.addEventListener("click", () => openBookDetail(a.dataset.book)));
-      $("#btn-quotes-more").classList.add("hidden");
-      return;
-    }
+      $("#q-count").textContent = `${state.quotesTotal.toLocaleString("es-ES")} resultado${state.quotesTotal === 1 ? "" : "s"}`;
 
-    const params = new URLSearchParams();
-    const q = ($("#q-search").value || "").trim();
-    if (q) params.set("q", q);
-    if (state.quotesColor) params.set("color", state.quotesColor);
-    if (src) params.set("source", src);
-    const gen = $("#q-genre").value;
-    if (gen) params.set("genre", gen);
-    const yr = $("#q-year").value;
-    if (yr) params.set("year", yr);
-    const tag = $("#q-tag")?.value || "";
-    if (tag) params.set("tag", tag);
-    if ($("#q-only-fav")?.checked) params.set("favorite", "1");
-    if ($("#q-has-note").checked) params.set("has_note", "1");
-    params.set("limit", "60");
-    params.set("offset", String(state.quotesOffset));
+      const html = (data.items || []).map(h => {
+        const pg = h.page_number ? `Pág. ${h.page_number}${h.page_is_estimated ? " (est.)" : ""}` : "";
+        const dt = (h.created_at || "").replace("T", " ").slice(0, 16);
+        return `
+          <article class="hl-card ${hlColorClass(h.color)}">
+            <div class="hl-quote">«${esc(h.quote)}»</div>
+            ${(h.note || "").trim() ? `
+              <div class="hl-note">
+                <span class="hl-note-label">Apunte personal</span>
+                ${esc(h.note)}
+              </div>` : ""}
+            <div class="hl-meta">
+              <a class="hl-book-link" data-book="${esc(h.book_id)}">${esc(h.book_title)}</a>
+              <span>— ${esc(h.book_author)}</span>
+              ${pg ? `<span>${pg}</span>` : ""}
+              ${dt ? `<span>${esc(dt)}</span>` : ""}
+              <span>${esc(sourceLabel(h.source))}</span>
+            </div>
+            ${window.MiLibrotecaFeatures ? window.MiLibrotecaFeatures.renderHighlightActionBar(h) : ""}
+          </article>
+        `;
+      }).join("");
 
-    const data = await apiGet(`/api/highlights?${params.toString()}`);
-    state.quotesTotal = data.total || 0;
-    $("#q-count").textContent = `${state.quotesTotal.toLocaleString("es-ES")} resultado${state.quotesTotal === 1 ? "" : "s"}`;
-
-    const html = (data.items || []).map(h => {
-      const pg = h.page_number ? `Pág. ${h.page_number}${h.page_is_estimated ? " (est.)" : ""}` : "";
-      const dt = (h.created_at || "").replace("T", " ").slice(0, 16);
-      return `
-        <article class="hl-card ${hlColorClass(h.color)}">
-          <div class="hl-quote">«${esc(h.quote)}»</div>
-          ${(h.note || "").trim() ? `
-            <div class="hl-note">
-              <span class="hl-note-label">Apunte personal</span>
-              ${esc(h.note)}
-            </div>` : ""}
-          <div class="hl-meta">
-            <a class="hl-book-link" data-book="${esc(h.book_id)}">${esc(h.book_title)}</a>
-            <span>— ${esc(h.book_author)}</span>
-            ${pg ? `<span>${pg}</span>` : ""}
-            ${dt ? `<span>${esc(dt)}</span>` : ""}
-            <span>${sourceLabel(h.source)}</span>
-          </div>
-          ${window.MiLibrotecaFeatures ? window.MiLibrotecaFeatures.renderHighlightActionBar(h) : ""}
-        </article>
-      `;
-    }).join("");
-
-    if (reset) {
-      $("#quotes-list").innerHTML = html || `<p class="muted">No se encontraron subrayados con esos criterios</p>`;
-    } else {
-      $("#quotes-list").insertAdjacentHTML("beforeend", html);
-    }
-
-    $$("#quotes-list .hl-book-link").forEach(a => {
-      if (!a._bound) {
-        a._bound = true;
-        a.addEventListener("click", () => openBookDetail(a.dataset.book));
+      if (reset) {
+        $("#quotes-list").innerHTML = html || `<p class="muted">No se encontraron subrayados con esos criterios</p>`;
+      } else {
+        $("#quotes-list").insertAdjacentHTML("beforeend", html);
       }
-    });
-    window.MiLibrotecaFeatures?.bindHighlightActions($("#quotes-list"), () => reloadLibrary().then(() => loadQuotes(true)));
 
-    state.quotesOffset += (data.items || []).length;
-    const moreBtn = $("#btn-quotes-more");
-    if (state.quotesOffset < state.quotesTotal) {
-      moreBtn.classList.remove("hidden");
-      moreBtn.textContent = `Cargar más (${state.quotesTotal - state.quotesOffset} restantes)`;
-    } else {
-      moreBtn.classList.add("hidden");
+      $$("#quotes-list .hl-book-link").forEach(a => {
+        if (!a._bound) {
+          a._bound = true;
+          a.addEventListener("click", () => openBookDetail(a.dataset.book));
+        }
+      });
+      window.MiLibrotecaFeatures?.bindHighlightActions($("#quotes-list"), info => {
+        if (info?.kind === "favorite" && !$("#q-only-fav")?.checked) return;
+        reloadLibrary().catch(() => {});
+      });
+
+      state.quotesOffset += (data.items || []).length;
+      const moreBtn = $("#btn-quotes-more");
+      if (state.quotesOffset < state.quotesTotal) {
+        moreBtn.classList.remove("hidden");
+        moreBtn.textContent = `Cargar más (${state.quotesTotal - state.quotesOffset} restantes)`;
+      } else {
+        moreBtn.classList.add("hidden");
+      }
+    } catch (_) {
+      if (revision === state.quotesRevision) {
+        showToast("No se pudieron cargar las citas");
+      }
     }
   }
 
   /* ==================== NAVIGATION & EVENTS ==================== */
-  function switchView(viewName, { skipHash = false, scrollTarget = null, instantScroll = false } = {}) {
+  function switchView(viewName, { skipHash = false, scrollTarget = null, instantScroll = false, skipQuotesLoad = false } = {}) {
     closeMobileMenu();
+    if (viewName === "quotes" && !state.hasQuotes) viewName = "library";
     const prevView = state.activeView;
+    if (prevView === "analytics" && viewName !== "analytics" && state.analyticsRenderTimer) {
+      clearTimeout(state.analyticsRenderTimer);
+      state.analyticsRenderTimer = null;
+      state.analyticsRendered = false;
+    }
     state.activeView = viewName;
     state.pendingScrollTarget = scrollTarget || null;
     state.pendingScrollInstant = !!instantScroll;
@@ -2568,13 +2433,18 @@
       t.setAttribute("aria-selected", String(isAct));
     });
     $$(".view").forEach(v => v.classList.toggle("active", v.id === `view-${viewName}`));
-    if (window.innerWidth <= 768 && !scrollTarget) {
+    if ((prevView !== viewName || window.innerWidth <= 768) && !scrollTarget) {
       window.scrollTo(0, 0);
     }
-    if (viewName === "discover") {
+    if (viewName === "year") window.BookYear.render();
+    else window.BookWrapped.close();
+    if (viewName === "discover" && state.discoverVersion !== state.libraryVersion) {
+      state.discoverVersion = state.libraryVersion;
       window.MiLibrotecaFeatures?.renderDiscoverView();
+      window.BookDive?.refreshIfActive();
     }
-    if (viewName === "quotes" && state.quotesOffset === 0) {
+    if (viewName === "quotes" && !skipQuotesLoad && state.quotesOffset === 0) {
+      if (!state.serendipityQuote && state.highlightCount > 1) loadSerendipityQuote();
       loadQuotes(true);
     }
     let waitingForAnalyticsRender = false;
@@ -2585,6 +2455,10 @@
       clearTimeout(state.analyticsRenderTimer);
       state.analyticsRenderTimer = setTimeout(() => {
         state.analyticsRenderTimer = null;
+        if (state.activeView !== "analytics") {
+          state.analyticsRendered = false;
+          return;
+        }
         window.LibraryAnalytics.render(state.books, state.analytics, openBookDetail);
         if (state.pendingScrollTarget && state.activeView === "analytics") {
           const target = state.pendingScrollTarget;
@@ -2595,6 +2469,14 @@
       }, 40);
     } else if (viewName === "analytics" && state.analyticsRenderTimer) {
       waitingForAnalyticsRender = true;
+    } else if (viewName === "analytics" && state.analyticsRendered) {
+      const isCompact = window.innerWidth <= 640;
+      if (isCompact !== state.lastAnalyticsCompact) {
+        state.lastAnalyticsCompact = isCompact;
+        window.LibraryAnalytics?.render(state.books, state.analytics, openBookDetail);
+      } else {
+        setTimeout(() => window.LibraryAnalytics?.resize(), 20);
+      }
     }
     if (scrollTarget && !waitingForAnalyticsRender) {
       state.pendingScrollTarget = null;
@@ -2613,7 +2495,8 @@
     }, true);
 
     window.addEventListener("hashchange", () => {
-      if (!state.auth?.requires_login) applyRouteFromHash();
+      if (window.LibraryAccounts.invitationChanged()) return location.reload();
+      if (state.auth?.can_read && !document.body.classList.contains("access-pending")) applyRouteFromHash();
     });
 
     $$(".nav-tab").forEach(btn => btn.addEventListener("click", () => switchView(btn.dataset.view)));
@@ -2632,7 +2515,7 @@
       const next = (cur === "paper" || cur === "light") ? "ink" : "paper";
       document.documentElement.setAttribute("data-theme", next);
       syncThemeColorMeta(next);
-      localStorage.setItem("milibroteca_theme", next);
+      try { localStorage.setItem("milibroteca_theme", next); } catch (_) {}
       if (state.activeView === "analytics") {
         window.LibraryAnalytics.render(state.books, state.analytics, openBookDetail);
       } else {
@@ -2640,6 +2523,7 @@
         state.analyticsRenderTimer = null;
         state.analyticsRendered = false;
       }
+      window.BookDive?.onThemeChange();
     });
 
     // Mobile secondary actions popover
@@ -2685,6 +2569,32 @@
       if (el) el.addEventListener("change", renderLibrary);
     });
 
+    // Delegated click & keyboard open for library grid and table (avoids rebinding hundreds of listeners)
+    $("#library-grid")?.addEventListener("click", e => {
+      const card = e.target.closest(".book-card[data-book]");
+      if (card) openBookDetail(card.dataset.book);
+    });
+    $("#library-grid")?.addEventListener("keydown", e => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const card = e.target.closest(".book-card[data-book]");
+      if (card) {
+        e.preventDefault();
+        openBookDetail(card.dataset.book);
+      }
+    });
+    $("#library-table-body")?.addEventListener("click", e => {
+      const tr = e.target.closest("tr[data-book]");
+      if (tr) openBookDetail(tr.dataset.book);
+    });
+    $("#library-table-body")?.addEventListener("keydown", e => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const tr = e.target.closest("tr[data-book]");
+      if (tr) {
+        e.preventDefault();
+        openBookDetail(tr.dataset.book);
+      }
+    });
+
     // Add book modal
     $("#btn-add-book-open")?.addEventListener("click", openAddBookModal);
     $("#add-book-close")?.addEventListener("click", closeAddBookModal);
@@ -2693,6 +2603,9 @@
     $("#form-add-book")?.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
+      if (subBtn) subBtn.disabled = true;
       const fd = new FormData(e.target);
       const payload = {
         title: fd.get("title"),
@@ -2707,19 +2620,25 @@
         date_read: fd.get("date_read"),
         synopsis: fd.get("synopsis"),
       };
-      const res = await fetch("/api/books", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const j = await res.json().catch(() => ({}));
-      if (res.ok && j.id) {
-        closeAddBookModal();
-        showToast(`Libro añadido: ${j.title}`);
-        await reloadLibrary();
-        await openBookDetail(j.id);
-      } else {
-        showToast(j.error || "No se pudo crear el libro");
+      try {
+        const res = await fetch("/api/books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok && j.id) {
+          closeAddBookModal();
+          showToast(`Libro añadido: ${j.title}`);
+          await reloadLibrary();
+          await openBookDetail(j.id);
+        } else {
+          showToast(j.error || "No se pudo crear el libro");
+        }
+      } catch (_) {
+        showToast("Error de red al añadir el libro");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     });
 
@@ -2730,22 +2649,32 @@
     $("#form-goal-modal")?.addEventListener("submit", async e => {
       e.preventDefault();
       if (!canWrite()) return;
+      const subBtn = e.target.querySelector('button[type="submit"]');
+      if (subBtn?.disabled) return;
+      if (subBtn) subBtn.disabled = true;
       const inp = $("#goal-target-input");
       const year = inp?.dataset.year || String(new Date().getFullYear());
       const target = parseInt(inp?.value || "0", 10) || 0;
-      const res = await fetch("/api/goals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ year, target }),
-      });
-      const j = await res.json().catch(() => ({}));
-      if (res.ok) {
-        state.readingGoals = j.reading_goals || {};
-        closeGoalModal();
-        renderKPIs();
-        showToast(target > 0 ? `Reto ${year} guardado: ${target} libros` : `Reto ${year} eliminado`);
-      } else {
-        showToast(j.error || "No se pudo guardar el reto");
+      try {
+        const res = await fetch("/api/goals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ year, target }),
+        });
+        const j = await res.json().catch(() => ({}));
+        if (res.ok) {
+          state.readingGoals = j.reading_goals || {};
+          closeGoalModal();
+          renderKPIs();
+          if (state.activeView === "year") window.BookYear?.render();
+          showToast(target > 0 ? `Reto ${year} guardado: ${target} libros` : `Reto ${year} eliminado`);
+        } else {
+          showToast(j.error || "No se pudo guardar el reto");
+        }
+      } catch (_) {
+        showToast("Error de red al guardar el reto");
+      } finally {
+        if (subBtn) subBtn.disabled = false;
       }
     });
 
@@ -2766,7 +2695,7 @@
 
     $("#btn-reset-filters").addEventListener("click", () => {
       $("#lib-search").value = "";
-      $("#f-shelf").value = "read";
+      $("#f-shelf").value = state.books.some(b => b.shelf === "read") ? "read" : "all";
       $("#f-platform").value = "";
       $("#f-genre").value = "";
       $("#f-fiction").value = "";
@@ -2786,7 +2715,10 @@
     let qTimer;
     $("#q-search").addEventListener("input", () => {
       clearTimeout(qTimer);
-      qTimer = setTimeout(() => loadQuotes(true), 220);
+      qTimer = setTimeout(() => {
+        loadQuotes(true);
+        if (state.activeView === "quotes") syncUrlHash(true);
+      }, 220);
     });
     $$("#q-color-pills .color-pill").forEach(btn => btn.addEventListener("click", () => {
       $$("#q-color-pills .color-pill").forEach(b => b.classList.remove("active"));
@@ -2796,7 +2728,10 @@
     }));
     ["#q-source", "#q-genre", "#q-year", "#q-tag", "#q-only-fav", "#q-has-note"].forEach(sel => {
       const el = $(sel);
-      if (el) el.addEventListener("change", () => loadQuotes(true));
+      if (el) el.addEventListener("change", () => {
+        loadQuotes(true);
+        if (sel === "#q-tag" && state.activeView === "quotes") syncUrlHash(true);
+      });
     });
     $("#btn-quotes-more").addEventListener("click", () => loadQuotes(false));
     $("#btn-random-quote").addEventListener("click", loadSerendipityQuote);
@@ -2807,120 +2742,14 @@
     });
 
     // Modal close
-    $("#modal-close").addEventListener("click", closeBookModal);
-    $("#modal-backdrop").addEventListener("click", closeBookModal);
-
-    // Auth controls
-    const usersDialog = $("#users-dialog");
-    async function userRequest(path, method = "GET", data) {
-      const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "No se pudo completar la operación");
-      return result;
-    }
-
-    async function refreshUsers() {
-      const { items } = await userRequest("/api/admin/users");
-      const list = $("#users-list");
-      list.replaceChildren();
-      for (const user of items) {
-        const row = document.createElement("li");
-        row.textContent = user.username + (user.role === "admin" ? " · Administrador " : " ");
-        if (!user.is_primary && user.id !== state.auth.user?.id) {
-          const toggle = document.createElement("button");
-          toggle.className = "btn-secondary btn-sm";
-          toggle.textContent = user.is_active ? "Desactivar" : "Activar";
-          toggle.onclick = async () => {
-            toggle.disabled = true;
-            try {
-              await userRequest("/api/admin/users/" + encodeURIComponent(user.id), "PATCH", { is_active: !user.is_active });
-              await refreshUsers();
-            } catch (error) { $("#users-error").textContent = error.message; }
-            finally { toggle.disabled = false; }
-          };
-          row.append(toggle);
-        }
-        list.append(row);
-      }
-    }
-
-    $("#manage-users").onclick = async () => {
-      $("#users-error").textContent = "";
-      $("#user-submit").textContent = state.auth.needs_admin_setup ? "Crear administrador principal" : "Crear usuario";
-      usersDialog.showModal();
-      try { await refreshUsers(); } catch (error) { $("#users-error").textContent = error.message; }
-    };
-    $("#users-close").onclick = () => usersDialog.close();
-    $("#user-create").onsubmit = async event => {
-      event.preventDefault();
-      const form = event.target;
-      const setup = state.auth.needs_admin_setup;
-      $("#user-submit").disabled = true;
-      $("#users-error").textContent = "";
-      try {
-        await userRequest(setup ? "/api/auth/setup-admin" : "/api/admin/users", "POST", Object.fromEntries(new FormData(form)));
-        form.reset();
-        if (setup) location.reload();
-        else await refreshUsers();
-      } catch (error) { $("#users-error").textContent = error.message; }
-      finally { $("#user-submit").disabled = false; }
-    };
-
-    $("#btn-auth-action")?.addEventListener("click", () => {
-      if (state.auth?.authenticated) {
-        logoutAuth();
-      } else if (state.auth?.admin_login_available) {
-        openAuthModal();
-      }
-    });
-    $("#auth-modal-close")?.addEventListener("click", closeAuthModal);
-    $("#auth-modal-backdrop")?.addEventListener("click", closeAuthModal);
-    $("#btn-auth-modal-cancel")?.addEventListener("click", closeAuthModal);
-
-    $("#form-auth-modal")?.addEventListener("submit", async e => {
-      e.preventDefault();
-      const inp = $("#auth-modal-password");
-      const btn = $("#btn-auth-modal-submit");
-      if (btn) btn.disabled = true;
-      try {
-        await submitAuthPassword(inp?.value || "", $("#auth-modal-error"), async authSt => {
-          closeAuthModal();
-          await reloadLibrary();
-          if (state.activeBook) await openBookDetail(state.activeBook.id);
-          if (state.activeView === "quotes") loadQuotes(true);
-          showToast(authSt.role === "admin" ? "Modo administrador activado" : "Sesión iniciada");
-        });
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
-
-    $("#form-auth-gate")?.addEventListener("submit", async e => {
-      e.preventDefault();
-      const inp = $("#auth-gate-password");
-      const btn = $("#btn-auth-gate-submit");
-      if (btn) btn.disabled = true;
-      try {
-        await submitAuthPassword(inp?.value || "", $("#auth-gate-error"), async authSt => {
-          if (inp) inp.value = "";
-          await reloadLibrary();
-          loadSerendipityQuote();
-          if (window.location.hash) {
-            await applyRouteFromHash();
-          }
-          showToast(authSt.role === "admin" ? "Bienvenido (modo administrador)" : "Acceso concedido (solo lectura)");
-        });
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
+    $("#modal-close").addEventListener("click", () => closeBookModal());
+    $("#modal-backdrop").addEventListener("click", () => closeBookModal());
 
     document.addEventListener("keydown", e => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
         closeMobileMenu();
-        if (!$("#share-quote-modal")?.classList.contains("hidden")) window.MiLibrotecaFeatures?.closeShareQuoteModal();
-        else if (!$("#auth-modal")?.classList.contains("hidden")) closeAuthModal();
-        else if (!$("#add-book-modal")?.classList.contains("hidden")) closeAddBookModal();
+        if (window.MiLibrotecaFeatures?.closeTopFeatureModal?.()) return;
+        if (!$("#add-book-modal")?.classList.contains("hidden")) closeAddBookModal();
         else if (!$("#goal-modal")?.classList.contains("hidden")) closeGoalModal();
         else if (!$("#book-modal").classList.contains("hidden")) closeBookModal();
       }

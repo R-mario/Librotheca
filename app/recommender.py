@@ -20,6 +20,8 @@ FAVORITE_SHELF_NAMES = {
     "mis-favoritos",
 }
 
+from discovery import profile_for, tune_queue
+
 MODES = {
     "balanced": {
         "label": "Recomendado",
@@ -123,8 +125,6 @@ def _community_rating_and_votes(book: Dict) -> Tuple[Optional[float], int]:
     ol_votes = int(book.get("ol_ratings_count") or 0)
     gb_votes = int(book.get("gb_ratings_count") or 0)
     votes = max(hc_votes, ol_votes, gb_votes)
-    if book.get("average_rating") and votes == 0:
-        votes = 80
     for key in ("consensus_rating", "hc_rating", "average_rating", "ol_rating", "gb_rating"):
         v = book.get(key)
         if v is not None and float(v) > 0:
@@ -287,7 +287,7 @@ def build_reader_profile(
 
     # Reading speed
     speeds = [b["pages_per_hour"] for b in books if b.get("pages_per_hour")]
-    avg_pph = round(sum(speeds) / len(speeds), 1) if speeds else 30.0
+    avg_pph = round(sum(speeds) / len(speeds), 1) if speeds else None
 
     # 2. Favorite DNA extraction
     fav_genre_weights = Counter()
@@ -1088,7 +1088,8 @@ def _score_candidate(book: Dict, profile: Dict, mode: str) -> Dict:
     prior_c = profile["tbr_ext_mean"]
     prior_m = 25.0
     if ext_r is not None:
-        damped_r = (votes * ext_r + prior_m * prior_c) / (votes + prior_m)
+        support = votes or prior_m  # neutral shrinkage when the number of votes is unknown
+        damped_r = (support * ext_r + prior_m * prior_c) / (support + prior_m)
     else:
         damped_r = prior_c
 
@@ -1228,7 +1229,7 @@ def _score_candidate(book: Dict, profile: Dict, mode: str) -> Dict:
             "weight": 2.0,
         })
 
-    est_hours = round(pages / max(10.0, profile["avg_pph"]), 1) if pages else None
+    est_hours = round(pages / profile["avg_pph"], 1) if pages and profile["avg_pph"] else None
 
     return {
         "book": book,
@@ -1391,6 +1392,8 @@ def compute_recommendations(
     limit: int = 36,
     series_list: Optional[List[Dict]] = None,
     reference_date: Optional[date] = None,
+    corpus: Optional[Dict] = None,
+    query: str = "",
 ) -> Dict:
     """Compute genuine, context-aware TBR recommendations with full explainability."""
     if mode not in MODES:
@@ -1402,17 +1405,25 @@ def compute_recommendations(
     tbr_books = [b for b in books if b.get("shelf") == "to-read"]
 
     dup_ids = _detect_already_read_tbr_ids(read_books, tbr_books)
+    if corpus:
+        lib_items = corpus.get("library_items") or corpus["items"]
+        dup_ids.update(item["id"] for item in lib_items if item["is_read_duplicate_tbr"])
+    tokens = _norm_text(query).split()[:12]
 
     # Filter TBR candidates
     filtered_tbr = []
     for b in tbr_books:
         if b["id"] in dup_ids or b["id"] in exclude_ids:
             continue
-        if max_pages and b.get("pages") and b["pages"] > max_pages:
+        if tokens:
+            text = _norm_text(f'{b["title"]} {b["author"]} {b.get("original_title") or ""}')
+            if not all(token in text for token in tokens):
+                continue
+        if max_pages and not 0 < (b.get("pages") or 0) <= max_pages:
             continue
         if genre and (b.get("primary_genre") or "") != genre:
             continue
-        if language and (b.get("language") or "es").lower() != language.lower():
+        if language and (b.get("language") or "").lower() != language.lower():
             continue
         if mood and mood not in (b.get("hc_moods") or []):
             continue
@@ -1429,6 +1440,9 @@ def compute_recommendations(
 
     scored = [_score_candidate(b, profile, mode) for b in filtered_tbr]
 
+    if corpus:
+        tune_queue(scored, profile_for(corpus, include_queue=False), corpus["by_id"], mode)
+
     # Sort according to requested sort_by
     if sort_by == "favorites_dna":
         scored.sort(key=lambda x: (x["breakdown"]["favorites_dna"], x["score"]), reverse=True)
@@ -1436,6 +1450,8 @@ def compute_recommendations(
         scored.sort(key=lambda x: (x["breakdown"]["recent_balance"], x["score"]), reverse=True)
     elif sort_by == "ext_rating":
         scored.sort(key=lambda x: (x["ext_rating"] or 0.0, x["score"]), reverse=True)
+    elif sort_by == "newest":
+        scored.sort(key=lambda x: (x["original_pub_year"] or -9999, x["score"]), reverse=True)
     elif sort_by == "oldest":
         scored.sort(key=lambda x: (x["wait_months"], x["score"]), reverse=True)
     elif sort_by == "shortest":
@@ -1487,6 +1503,8 @@ def compute_recommendations(
     return {
         "mode": mode,
         "modes": MODES,
+        "scope": "to-read",
+        "catalog_total": corpus["stats"]["catalog_total"] if corpus else 0,
         "total_tbr": len(tbr_books),
         "excluded_duplicates": len(dup_ids),
         "total_candidates": len(scored),

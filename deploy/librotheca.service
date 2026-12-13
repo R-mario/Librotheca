@@ -1,0 +1,13 @@
+[Unit]
+Description=Librotheca
+
+[Service]
+WorkingDirectory=%h/Librotheca
+ExecStart=/usr/bin/python3 -u app/server.py --no-browser --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

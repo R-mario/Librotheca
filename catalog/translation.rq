@@ -1,0 +1,4 @@
+SELECT ?work ?title WHERE {
+  ?book wdt:P8383 ?work ; rdfs:label ?title .
+  FILTER(LANG(?title)="es")
+}

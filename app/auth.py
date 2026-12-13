@@ -27,7 +27,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(candidate: str, stored: str) -> bool:
-    if not candidate or not stored:
+    if not isinstance(candidate, str) or not candidate or not stored:
         return False
     if stored.startswith("pbkdf2_sha256$"):
         parts = stored.split("$")
@@ -53,10 +53,13 @@ def verify_password(candidate: str, stored: str) -> bool:
 class AuthManager:
     def __init__(self):
         self.strict_read_only = False
+        self.open_registration = False
         self.admin_secret = ""
         self.viewer_secret = ""
         self.explicit_session_secret = ""
         self.session_key = secrets.token_bytes(32)
+        self._has_stable_key = False
+        self._key_lock = threading.Lock()
         self.config_ver = "open"
         self.user_store = None
         self._rate_lock = threading.Lock()
@@ -67,24 +70,33 @@ class AuthManager:
         self.refresh_session_key()
 
     def refresh_session_key(self):
-        if self.explicit_session_secret:
-            self.session_key = hashlib.sha256(
-                b"ml-sess-v1:" + self.explicit_session_secret.encode("utf-8")
-            ).digest()
-            return
-        store_sec = ""
-        if self.user_store is not None:
-            try:
-                store_sec = self.user_store.get_or_create_session_secret()
-            except Exception:
-                store_sec = ""
-        if store_sec:
-            self.session_key = hashlib.sha256(b"ml-sess-v2:" + store_sec.encode("utf-8")).digest()
-        elif self.admin_secret or self.viewer_secret:
-            seed = f"{self.admin_secret}\0{self.viewer_secret}".encode("utf-8")
-            self.session_key = hashlib.sha256(b"ml-sess-v1:" + seed).digest()
-        else:
-            self.session_key = secrets.token_bytes(32)
+        with self._key_lock:
+            if self.explicit_session_secret:
+                self.session_key = hashlib.sha256(
+                    b"ml-sess-v1:" + self.explicit_session_secret.encode("utf-8")
+                ).digest()
+                self._has_stable_key = True
+                return
+            store_sec = ""
+            store_err = False
+            if self.user_store is not None:
+                try:
+                    store_sec = self.user_store.get_or_create_session_secret()
+                except Exception:
+                    store_sec = ""
+                    store_err = True
+            if store_sec:
+                self.session_key = hashlib.sha256(b"ml-sess-v2:" + store_sec.encode("utf-8")).digest()
+                self._has_stable_key = True
+            elif store_err and self._has_stable_key:
+                # Never replace a valid session key with random bytes on transient SQLite error
+                return
+            elif self.admin_secret or self.viewer_secret:
+                seed = f"{self.admin_secret}\0{self.viewer_secret}".encode("utf-8")
+                self.session_key = hashlib.sha256(b"ml-sess-v1:" + seed).digest()
+                self._has_stable_key = True
+            elif not self._has_stable_key:
+                self.session_key = secrets.token_bytes(32)
 
     def configure(
         self,
@@ -93,13 +105,16 @@ class AuthManager:
         admin_secret: str = "",
         viewer_secret: str = "",
         session_secret: str = "",
+        open_registration: bool = False,
     ):
         self.strict_read_only = bool(strict_read_only)
+        self.open_registration = bool(open_registration) and not self.strict_read_only
         self.admin_secret = "" if self.strict_read_only else (admin_secret or "").strip()
         self.viewer_secret = (viewer_secret or "").strip()
         self.explicit_session_secret = (session_secret or "").strip()
         ver_src = f"{int(self.strict_read_only)}|{self.admin_secret}|{self.viewer_secret}".encode("utf-8")
         self.config_ver = hashlib.sha256(ver_src).hexdigest()[:12]
+        self._has_stable_key = False
         self.refresh_session_key()
         with self._rate_lock:
             self._failures.clear()
@@ -142,6 +157,7 @@ class AuthManager:
 
     def sign_session(self, role: str) -> str:
         payload = {
+            "sid": secrets.token_hex(16),
             "role": role,
             "exp": int(time.time()) + SESSION_TTL_SECONDS,
             "ver": self.config_ver,
@@ -151,6 +167,7 @@ class AuthManager:
     def sign_user_session(self, user: dict) -> str:
         self.refresh_session_key()
         payload = {
+            "sid": secrets.token_hex(16),
             "uid": user["id"],
             "role": user["role"],
             "tv": int(user.get("token_version") or 1),
@@ -158,16 +175,23 @@ class AuthManager:
         }
         return self._sign_payload(payload)
 
+    def revoke_session(self, token: str) -> None:
+        """Invalidate only this browser, including across restarts. Never store cookies."""
+        payload = self._decode_signed_payload(token)
+        if payload and self.user_store:
+            self.user_store.revoke_session(hashlib.sha256(token.encode()).hexdigest(), int(payload["exp"]))
+
     def verify_session_info(self, token: str):
         """Return (role, user_dict_or_None) or (None, None) if invalid."""
         payload = self._decode_signed_payload(token)
         if not payload:
             return None, None
         uid = payload.get("uid")
+        digest = hashlib.sha256(token.encode()).hexdigest()
         if uid:
             if self.user_store is None:
                 return None, None
-            user = self.user_store.get_user_by_id(uid)
+            user = self.user_store.get_user_by_id(uid, session_digest=digest)
             if not user or not user.get("is_active"):
                 return None, None
             if int(payload.get("tv") or 0) != int(user.get("token_version") or 1):
@@ -175,6 +199,8 @@ class AuthManager:
             return user["role"], user
 
         if payload.get("ver") != self.config_ver:
+            return None, None
+        if self.user_store and self.user_store.is_session_revoked(digest):
             return None, None
         role = payload.get("role")
         if role not in ("admin", "viewer"):
@@ -191,23 +217,27 @@ class AuthManager:
 
     def resolve_state(self, cookie_token: str) -> dict:
         session_role, session_user = self.verify_session_info(cookie_token) if cookie_token else (None, None)
-        accounts = self.accounts_enabled
-        has_admin_account = bool(self.user_store is not None and self.user_store.has_admin())
-        public_libs = self.user_store.list_public_libraries() if accounts else []
+        if self.user_store is not None:
+            summary = self.user_store.get_auth_summary()
+            accounts = summary["has_users"]
+            has_admin_account = summary["has_admin"]
+            public_libs = summary["public_libraries"] if accounts else []
+        else:
+            accounts = False
+            has_admin_account = False
+            public_libs = []
 
+        primary_public = any(u["is_primary"] for u in public_libs)
         if self.strict_read_only:
             can_write = False
             is_admin = False
             can_manage_users = False
-            can_read = (session_role is not None) if self.has_viewer_password else True
-            if self.has_viewer_password and session_role:
-                role = session_role
-            elif self.has_viewer_password:
-                role = "guest"
-            else:
-                role = "readonly"
+            can_read = session_role is not None or (
+                not self.has_viewer_password and (not accounts or primary_public)
+            )
+            role = session_role or ("readonly" if can_read else "guest")
             admin_login_available = False
-            login_available = self.has_viewer_password
+            login_available = self.has_viewer_password or accounts
         elif session_user is not None:
             can_read = True
             can_write = True
@@ -236,16 +266,13 @@ class AuthManager:
             can_write = False
             is_admin = False
             can_manage_users = False
-            can_read = not self.has_viewer_password
+            can_read = not self.has_viewer_password and (not accounts or primary_public)
             role = "guest"
             admin_login_available = self.has_admin_password or accounts
             login_available = accounts or self.has_admin_password or self.has_viewer_password
         else:
-            can_write = True
-            can_read = True
-            is_admin = True
-            can_manage_users = True
-            role = "local"
+            can_write = can_read = is_admin = can_manage_users = False
+            role = "setup"
             admin_login_available = False
             login_available = False
 
@@ -274,9 +301,12 @@ class AuthManager:
             "login_available": login_available,
             "viewer_login_required": self.has_viewer_password,
             "accounts_enabled": accounts,
-            "needs_admin_setup": (not self.strict_read_only) and can_manage_users and (not has_admin_account),
+            "needs_admin_setup": not self.strict_read_only and not has_admin_account and (role == "setup" or can_manage_users),
+            "registration_open": self.open_registration and has_admin_account,
+            "legacy_login": self.has_viewer_password or self.has_admin_password,
+            "can_sync": is_admin and (not session_user or bool(session_user["is_primary"])),
             "user": safe_user,
-            "public_libraries": public_libs,
+            "public_libraries": [] if (self.has_viewer_password and session_role is None) else public_libs,
         }
 
     def authenticate(self, password: str):
@@ -289,15 +319,28 @@ class AuthManager:
         return None
 
     def authenticate_account(self, username: str, password: str):
-        if self.user_store is None or self.strict_read_only:
+        if self.user_store is None:
             return None
         return self.user_store.authenticate_user(username, password)
+
+    def _prune_failures_locked(self, now: float):
+        if len(self._failures) > 256:
+            stale = [
+                k for k, v in self._failures.items()
+                if not v or (now - v[-1]) >= LOGIN_RATE_WINDOW_SECONDS
+            ]
+            for k in stale:
+                self._failures.pop(k, None)
 
     def check_rate_limit(self, client_key: str) -> int:
         now = time.monotonic()
         with self._rate_lock:
             stamps = [t for t in self._failures.get(client_key, []) if now - t < LOGIN_RATE_WINDOW_SECONDS]
-            self._failures[client_key] = stamps
+            if stamps:
+                self._failures[client_key] = stamps
+            else:
+                self._failures.pop(client_key, None)
+            self._prune_failures_locked(now)
             if len(stamps) >= LOGIN_RATE_MAX_FAILURES:
                 return max(1, int(LOGIN_RATE_WINDOW_SECONDS - (now - stamps[0])))
         return 0
@@ -308,6 +351,7 @@ class AuthManager:
             stamps = [t for t in self._failures.get(client_key, []) if now - t < LOGIN_RATE_WINDOW_SECONDS]
             stamps.append(now)
             self._failures[client_key] = stamps
+            self._prune_failures_locked(now)
 
     def clear_failures(self, client_key: str):
         with self._rate_lock:
@@ -344,4 +388,5 @@ def load_auth_config(args, secrets_path: str, load_json_fn) -> dict:
         "admin_secret": str(admin_secret),
         "viewer_secret": str(viewer_secret),
         "session_secret": str(session_secret),
+        "open_registration": parse_bool_env(os.environ.get("BIBLIOTECA_OPEN_REGISTRATION", sec.get("open_registration", False))),
     }

@@ -110,7 +110,7 @@ def normalize_shelf_name(s: str) -> str:
     return s
 
 
-def infer_initial_language(title: str, publisher: str) -> str:
+def infer_initial_language(title: str, publisher: str, *, fallback="es") -> Optional[str]:
     t = (title or "").lower()
     p = (publisher or "").lower()
     # Catalan cues
@@ -134,7 +134,89 @@ def infer_initial_language(title: str, publisher: str) -> str:
     # English cues
     if re.search(r"\b(the|of|and|in|to|for|with|from|that|this|there|is|no|boys|world|death|dark|house)\b", t):
         return "en"
-    return "es"
+    return fallback
+
+
+def bounded_number(raw, *, minimum=0, maximum=5):
+    try:
+        value = float(str(raw).strip().replace(",", "."))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if minimum <= value <= maximum else None
+
+
+def parse_goodreads_row(row: Dict, fallback_avg=None, *, assume_defaults=True) -> Dict:
+    """Parse a single export row. No filesystem access, shared by web and pipeline."""
+    gr_id = (row.get("Book Id") or "").strip()
+    title = (row.get("Title") or "").strip()
+    author = re.sub(r"\s+", " ", (row.get("Author") or "").strip())
+    stars = bounded_number(row.get("My Rating")) or 0
+    my_rating = int(round(stars))
+    avg = bounded_number(row.get("Average Rating")) or fallback_avg
+    avg_rating = round(avg, 2) if avg else None
+    pages = int(bounded_number(row.get("Number of Pages"), maximum=1000000) or 0) or None
+    year_pub = int(bounded_number(row.get("Year Published"), minimum=-9999, maximum=9999) or 0) or None
+    orig_pub = int(bounded_number(row.get("Original Publication Year"), minimum=-9999, maximum=9999) or 0) or None
+    shelf = (row.get("Exclusive Shelf") or "read").strip() or "read"
+    raw_shelves = [normalize_shelf_name(s) for s in (row.get("Bookshelves") or "").split(",") if s.strip()]
+    custom_shelves = [s for s in raw_shelves if s not in ("read", "to-read", "currently-reading", "forgotten")]
+    review = clean_review_html(row.get("My Review") or "")
+    private_notes = clean_review_html(row.get("Private Notes") or "")
+    dec_rating = stars if stars % 1 else extract_decimal_rating(review, my_rating)
+    rating_delta = round(dec_rating - avg_rating, 2) if dec_rating and avg_rating else None
+    binding = (row.get("Binding") or "").strip()
+    publisher = (row.get("Publisher") or "").strip()
+    platform = "Digital" if any(k in binding.lower() for k in ("kindle", "ebook", "e-book")) else "Físico"
+
+    if not assume_defaults:
+        if not binding:
+            platform = None
+        elif "audio" in binding.lower():
+            platform = "Audiolibro"
+
+    return {
+        "id": f"goodreads:{gr_id}",
+        "goodreads_id": gr_id,
+        "title": title,
+        "original_title": None,
+        "author": author,
+        "additional_authors": (row.get("Additional Authors") or "").strip(),
+        "author_country": None,
+        "author_country_code": None,
+        "author_gender": None,
+        "language": infer_initial_language(title, publisher, fallback="es" if assume_defaults else None),
+        "isbn": clean_isbn(row.get("ISBN") or ""),
+        "isbn13": clean_isbn(row.get("ISBN13") or ""),
+        "publisher": publisher,
+        "binding": binding,
+        "platform": platform,
+        "shelf": shelf,
+        "custom_shelves": sorted(set(custom_shelves)),
+        "my_rating": my_rating,
+        "decimal_rating": dec_rating,
+        "average_rating": avg_rating,
+        "rating_delta": rating_delta,
+        "pages": pages,
+        "year_published": year_pub,
+        "original_pub_year": orig_pub or year_pub,
+        "date_read": parse_human_date(row.get("Date Read") or ""),
+        "date_added": parse_human_date(row.get("Date Added") or ""),
+        "date_started": "",
+        "read_count": int(bounded_number(row.get("Read Count"), maximum=1000000) or 0),
+        "my_review": review,
+        "private_notes": private_notes,
+        "synopsis": "",
+        "primary_genre": None,
+        "genres": [],
+        "is_fiction": None,
+        "cover_path": None,
+        "kobo_percent_read": None,
+        "reading_seconds": 0,
+        "pages_per_hour": None,
+        "sources": ["goodreads"],
+        "raw_tags": list(custom_shelves),
+        "highlights": [],
+    }
 
 
 def ingest_goodreads(base_dir: str = LECTURAS_DIR) -> Tuple[List[Dict], str]:
@@ -142,112 +224,11 @@ def ingest_goodreads(base_dir: str = LECTURAS_DIR) -> Tuple[List[Dict], str]:
     if not latest_csv:
         raise FileNotFoundError(f"No se encontró goodreads_library_export_*.csv en {base_dir}")
 
-    fallback_avg_ratings = _load_fallback_average_ratings(base_dir, exclude_path=latest_csv)
-
+    fallback = _load_fallback_average_ratings(base_dir, exclude_path=latest_csv)
     books: List[Dict] = []
     with open(latest_csv, "r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
+        for row in csv.DictReader(f):
             gr_id = (row.get("Book Id") or "").strip()
-            title = (row.get("Title") or "").strip()
-            author = re.sub(r"\s+", " ", (row.get("Author") or "").strip())
-            if not gr_id or not title:
-                continue
-
-            raw_rating_str = (row.get("My Rating") or "0").strip().replace(",", ".")
-            try:
-                raw_rating_float = float(raw_rating_str) if raw_rating_str else 0.0
-            except ValueError:
-                raw_rating_float = 0.0
-            my_rating = int(round(raw_rating_float))
-            avg_rating_str = (row.get("Average Rating") or "").strip().replace(",", ".")
-            avg_rating = None
-            if avg_rating_str:
-                try:
-                    parsed_avg = float(avg_rating_str)
-                    if 0.0 < parsed_avg <= 5.0:
-                        avg_rating = round(parsed_avg, 2)
-                except ValueError:
-                    avg_rating = None
-            if avg_rating is None:
-                avg_rating = fallback_avg_ratings.get(gr_id)
-            pages_str = (row.get("Number of Pages") or "").strip()
-            pages = int(float(pages_str)) if re.match(r"^\d+(\.\d+)?$", pages_str) else None
-
-            year_pub_str = (row.get("Year Published") or "").strip()
-            year_pub = int(year_pub_str) if year_pub_str.lstrip("-").isdigit() else None
-            orig_pub_str = (row.get("Original Publication Year") or "").strip()
-            orig_pub = int(orig_pub_str) if orig_pub_str.lstrip("-").isdigit() else None
-
-            shelf = (row.get("Exclusive Shelf") or "read").strip() or "read"
-            raw_shelves = [normalize_shelf_name(s) for s in (row.get("Bookshelves") or "").split(",") if s.strip()]
-            custom_shelves = [s for s in raw_shelves if s not in ("read", "to-read", "currently-reading", "forgotten")]
-
-            review = clean_review_html(row.get("My Review") or "")
-            private_notes = clean_review_html(row.get("Private Notes") or "")
-            if raw_rating_float > 0 and raw_rating_float != int(raw_rating_float):
-                dec_rating = raw_rating_float
-            else:
-                dec_rating = extract_decimal_rating(review, my_rating)
-
-            rating_delta = None
-            if dec_rating and avg_rating:
-                rating_delta = round(dec_rating - avg_rating, 2)
-
-            binding = (row.get("Binding") or "").strip()
-            publisher = (row.get("Publisher") or "").strip()
-
-            # Initial platform guess (refined later by Kobo & Play Books matching)
-            b_low = binding.lower()
-            if "kindle" in b_low or "ebook" in b_low:
-                platform = "Digital"
-            elif b_low in ("paperback", "hardcover", "mass market paperback", "trade paperback"):
-                platform = "Físico"
-            else:
-                platform = "Físico"
-
-            books.append({
-                "id": f"goodreads:{gr_id}",
-                "goodreads_id": gr_id,
-                "title": title,
-                "original_title": None,
-                "author": author,
-                "additional_authors": (row.get("Additional Authors") or "").strip(),
-                "author_country": None,
-                "author_country_code": None,
-                "author_gender": None,
-                "language": infer_initial_language(title, publisher),
-                "isbn": clean_isbn(row.get("ISBN") or ""),
-                "isbn13": clean_isbn(row.get("ISBN13") or ""),
-                "publisher": publisher,
-                "binding": binding,
-                "platform": platform,
-                "shelf": shelf,
-                "custom_shelves": sorted(set(custom_shelves)),
-                "my_rating": my_rating,
-                "decimal_rating": dec_rating,
-                "average_rating": avg_rating,
-                "rating_delta": rating_delta,
-                "pages": pages,
-                "year_published": year_pub,
-                "original_pub_year": orig_pub or year_pub,
-                "date_read": parse_human_date(row.get("Date Read") or ""),
-                "date_added": parse_human_date(row.get("Date Added") or ""),
-                "date_started": "",
-                "read_count": int(row.get("Read Count") or 0),
-                "my_review": review,
-                "private_notes": private_notes,
-                "synopsis": "",
-                "primary_genre": None,
-                "genres": [],
-                "is_fiction": None,
-                "cover_path": None,
-                "kobo_percent_read": None,
-                "reading_seconds": 0,
-                "pages_per_hour": None,
-                "sources": ["goodreads"],
-                "raw_tags": list(custom_shelves),
-                "highlights": [],
-            })
-
+            if gr_id and (row.get("Title") or "").strip():
+                books.append(parse_goodreads_row(row, fallback.get(gr_id)))
     return books, latest_csv

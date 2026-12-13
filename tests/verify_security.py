@@ -1,11 +1,9 @@
 import http.cookiejar
 import json
 import os
-import socket
-import subprocess
+from http_fixture import TestServer
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,37 +14,13 @@ sys.path.insert(0, os.path.join(PROJECT_ROOT, "app"))
 from server import hash_password, verify_password  # noqa: E402
 
 
-def _pick_free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _start_server(extra_args=None, extra_env=None):
-    port = _pick_free_port()
-    env = os.environ.copy()
-    if extra_env:
-        env.update(extra_env)
-    cmd = [sys.executable, SERVER_PY, "--port", str(port), "--no-browser"] + (extra_args or [])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    base = f"http://127.0.0.1:{port}"
-    for _ in range(30):
-        try:
-            with urllib.request.urlopen(base + "/api/auth/status", timeout=2) as r:
-                if r.status == 200:
-                    return proc, base
-        except Exception:
-            time.sleep(0.2)
-    out, err = proc.communicate(timeout=2)
-    raise RuntimeError(f"Server failed to start on {port}: {out!r} {err!r}")
+    service = TestServer(args=extra_args or (), env=extra_env, sample=True)
+    return service, service.base
 
 
-def _stop_server(proc):
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except Exception:
-        proc.kill()
+def _stop_server(service):
+    service.close()
 
 
 def _req(opener, method, url, body=None, headers=None):

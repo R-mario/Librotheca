@@ -359,7 +359,7 @@ def fetch_hardcover_descriptions_batch(hc_book_ids: List[int], token: Optional[s
     """Fetch book descriptions in batches of 45 from Hardcover GraphQL."""
     from enrich_ratings import get_hardcover_token, hc_graphql
 
-    tok = token or get_hardcover_token()
+    tok = get_hardcover_token() if token is None else token
     if not tok:
         return {}
     unique = sorted({int(x) for x in hc_book_ids if x})
