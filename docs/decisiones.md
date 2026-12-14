@@ -2,6 +2,9 @@
 
 Registro corto de lo decidido y por qué. Añade una entrada nueva arriba cada vez que se descarte o se fije algo importante.
 
+## 2026-12 — Importar antes que exportar
+La prioridad es traer datos de otras apps con mínima fricción (Goodreads hecho, StoryGraph en #17). Exportar a otras apps y la API personal se mantienen como extras opcionales de prioridad mínima: no interesa facilitar la salida, y cuesta lo mismo hacerlo más tarde.
+
 ## 2026-12 — Descartado tras el estudio de competencia
 Goodreads, StoryGraph, Hardcover, Babelio, Fable, Literal, Oku, Bookly/Bookmory/Basmo y Readwise.
 

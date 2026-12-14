@@ -12,7 +12,7 @@ Base visual y de identidad, y quick wins que reutilizan piezas existentes.
 - [ ] #9 Filtro global/por año en Estadísticas
 - [ ] #7 Mobile first y camino a tiendas
 - [ ] #3 Nuevo nombre · #4 Interfaz en inglés
-- [ ] #17 Exportar / importar StoryGraph · #19 Sagas en curso · #18 «¿Me gustará?»
+- [ ] #17 Importar StoryGraph (exportar y API: opcional, prio mínima) · #19 Sagas en curso · #18 «¿Me gustará?»
 
 ## Siguiente
 Registro de lecturas: el orden importa (#16 es la base).
