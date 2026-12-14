@@ -5,7 +5,7 @@ Biblioteca personal para explorar lecturas, elegir el próximo libro y recordar 
 ## Primer acceso
 
 1. Ejecuta `python3 app/server.py` desde la raíz del proyecto. En Windows puedes usar `abrir_biblioteca.bat`. Usa Python 3.11 o posterior con SQLite y FTS5. Para leer copias de Kobo, SQLite debe permitir `deserialize`.
-2. Abre [Librotheca en el servidor local](http://127.0.0.1:8765). Si aún no hay usuarios ni contraseñas configuradas, crea la cuenta principal. Elige un usuario de 3 a 32 caracteres y una contraseña de al menos 10. **Esta cuenta conserva la biblioteca que ya exista**. También puedes crearla desde la terminal con `python3 app/server.py --create-admin`.
+2. Abre [Librotheca en el servidor local](http://127.0.0.1:8765). Si aún no hay usuarios ni contraseñas configuradas, crea la cuenta principal. Elige un usuario de 3 a 32 caracteres y una contraseña de al menos 8. **Esta cuenta conserva la biblioteca que ya exista**. También puedes crearla desde la terminal con `python3 app/server.py --create-admin`.
 3. En **⋯ → Usuarios e invitaciones**, crea una invitación. El enlace se puede usar una vez y caduca a los siete días. El destinatario elige su propia contraseña y empieza con una biblioteca vacía. Si has abierto la web desde localhost, sustituye ese origen por la dirección de tu servidor accesible al destinatario, o comparte el código para que lo introduzca en **Tengo una invitación**.
 4. Cada lector puede modificar su nombre y contraseña en **⋯ → Mi cuenta**. Cambiar la contraseña invalida las sesiones anteriores. Cerrar sesión solo desconecta ese navegador.
 
