@@ -16,6 +16,7 @@ import urllib.parse
 import webbrowser
 from collections import Counter, defaultdict
 from datetime import datetime
+from typing import Optional
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -107,6 +108,7 @@ SHELF_TO_HC_STATUS = {
     "to-read": 1,
     "currently-reading": 2,
     "read": 3,
+    "paused": 4,
     "forgotten": 5,
 }
 
@@ -302,7 +304,10 @@ def _ensure_db_schema(conn, db_path: str = None, hl_meta_path: str = None):
                     conn.execute("UPDATE highlights SET last_reviewed_at = ? WHERE id = ?", (str(ts), hid))
                 changed = True
             book_cols = {r[1] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
-            for col, ctype in (("series_name", "TEXT"), ("series_position", "REAL"), ("series_total", "INTEGER"), ("series_catalog", "TEXT")):
+            for col, ctype in (("series_name", "TEXT"), ("series_position", "REAL"), ("series_total", "INTEGER"), ("series_catalog", "TEXT"),
+                              ("dnf_reason", "TEXT"), ("dnf_page", "INTEGER"), ("dnf_percent", "REAL"),
+                              ("dnf_at", "TEXT"), ("paused_at", "TEXT"),
+                              ("paused_page", "INTEGER"), ("paused_percent", "REAL")):
                 if book_cols and col not in book_cols:
                     conn.execute(f"ALTER TABLE books ADD COLUMN {col} {ctype}")
                     changed = True
@@ -504,6 +509,99 @@ def _conn(ctx: dict = None):
     c.execute("PRAGMA busy_timeout=15000")
     _ensure_db_schema(c, target_db, target_hl_meta)
     return c
+
+
+DNF_REASONS = ("momento", "ritmo", "estilo", "tema", "otro")
+DNF_FIELDS = ("dnf_reason", "dnf_page", "dnf_percent", "dnf_at", "paused_at", "paused_page", "paused_percent")
+
+
+def _normalize_reading_state(updates: dict, book: dict) -> Optional[str]:
+    """Validate and complete abandon/pause data in-place. Returns an error message or None.
+
+    "" means "cleared" (kept as "" so the manual override can erase it later).
+    """
+    today = datetime.now().date().isoformat()
+    old_shelf = book.get("shelf")
+    new_shelf = updates.get("shelf", old_shelf)
+
+    if "dnf_reason" in updates:
+        r = updates["dnf_reason"]
+        if r in (None, ""):
+            updates["dnf_reason"] = ""
+        elif r not in DNF_REASONS:
+            return "El motivo de abandono no es válido."
+    for pre in ("dnf", "paused"):
+        if f"{pre}_percent" in updates:
+            v = updates[f"{pre}_percent"]
+            if v in (None, ""):
+                updates[f"{pre}_percent"] = ""
+            else:
+                try:
+                    v = round(float(v), 1)
+                except (TypeError, ValueError, OverflowError):
+                    return "El punto de parada no es válido."
+                if not 0 <= v <= 100:
+                    return "El porcentaje debe estar entre 0 y 100."
+                updates[f"{pre}_percent"] = v
+        if f"{pre}_page" in updates:
+            v = updates[f"{pre}_page"]
+            if v in (None, ""):
+                updates[f"{pre}_page"] = ""
+            else:
+                try:
+                    v = int(v)
+                except (TypeError, ValueError, OverflowError):
+                    return "La página de parada no es válida."
+                if not 0 <= v <= 1000000:
+                    return "La página de parada no es válida."
+                updates[f"{pre}_page"] = v
+    for f in ("dnf_at", "paused_at"):
+        if f in updates:
+            if updates[f] in (None, ""):
+                updates[f] = ""
+            else:
+                day = valid_date(updates[f])
+                if not day:
+                    return "La fecha no es válida."
+                updates[f] = day
+
+    pages = updates.get("pages") or book.get("pages")
+    if pages:
+        for pre in ("dnf", "paused"):
+            pct, pg = updates.get(f"{pre}_percent"), updates.get(f"{pre}_page")
+            if pg not in (None, "") and pct in (None, "") and f"{pre}_percent" not in updates:
+                updates[f"{pre}_percent"] = round(min(100.0, pg * 100.0 / pages), 1)
+            elif pct not in (None, "") and pg in (None, "") and f"{pre}_page" not in updates:
+                updates[f"{pre}_page"] = int(round(pct * pages / 100.0))
+
+    if new_shelf == "forgotten" and old_shelf != "forgotten" and "dnf_at" not in updates:
+        updates["dnf_at"] = today
+    if new_shelf == "paused" and old_shelf != "paused" and "paused_at" not in updates:
+        updates["paused_at"] = today
+    if new_shelf != "forgotten":
+        for f in ("dnf_reason", "dnf_page", "dnf_percent", "dnf_at"):
+            if book.get(f) not in (None, "") or f in updates:
+                updates[f] = ""
+    if new_shelf != "paused":
+        for f in ("paused_at", "paused_page", "paused_percent"):
+            if book.get(f) not in (None, "") or f in updates:
+                updates[f] = ""
+    return None
+
+
+def _dnf_stats(books: list) -> dict:
+    dnf = [b for b in books if b.get("shelf") == "forgotten"]
+    pcts = sorted(b["dnf_percent"] for b in dnf if b.get("dnf_percent") is not None)
+    pages = sorted(b["dnf_page"] for b in dnf if b.get("dnf_page"))
+    median = lambda xs: xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
+    return {
+        "count": len(dnf),
+        "with_position": len(pcts),
+        "median_percent": round(median(pcts), 1) if pcts else None,
+        "median_page": int(round(median(pages))) if pages else None,
+        "reasons": dict(Counter(b["dnf_reason"] for b in dnf if b.get("dnf_reason"))),
+        "paused": sum(1 for b in books if b.get("shelf") == "paused"),
+    }
 
 
 def _row_to_book(row) -> dict:
@@ -743,6 +841,7 @@ def _compute_analytics(conn) -> dict:
             ],
         },
         "progress_deciles": progress_deciles,
+        "dnf": _dnf_stats(books),
         "constellation": [
             {"shelf": s, "genre": g, "count": c}
             for (s, g), c in shelf_genre_links.most_common(40)
@@ -2482,7 +2581,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "Título y autor son obligatorios"}, 400)
 
             shelf = (body.get("shelf") if isinstance(body.get("shelf"), str) else "to-read").strip()
-            if shelf not in ("read", "currently-reading", "to-read", "forgotten"):
+            if shelf not in ("read", "currently-reading", "to-read", "paused", "forgotten"):
                 shelf = "to-read"
             platform = (body.get("platform") if isinstance(body.get("platform"), str) else "Físico").strip() or "Físico"
             primary_genre = (body.get("primary_genre") if isinstance(body.get("primary_genre"), str) else "").strip() or None
@@ -3622,6 +3721,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
             allowed = {
                 "platform", "my_review", "private_notes", "decimal_rating", "primary_genre",
                 "synopsis", "date_started", "date_read", "shelf", "language", "pages", "custom_shelves",
+                "dnf_reason", "dnf_page", "dnf_percent", "dnf_at", "paused_at",
+                "paused_page", "paused_percent",
             }
             updates = {k: v for k, v in body.items() if k in allowed}
             if not updates:
@@ -3638,7 +3739,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     return self._send_json({"error": "Libro no encontrado"}, 404)
                 book = _row_to_book(row)
 
-                if "shelf" in updates and updates["shelf"] not in ("read", "currently-reading", "to-read", "forgotten"):
+                if "shelf" in updates and updates["shelf"] not in ("read", "currently-reading", "to-read", "paused", "forgotten"):
                     return self._send_json({"error": "Estantería no válida."}, 400)
 
                 for field in ("date_started", "date_read"):
@@ -3675,6 +3776,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         else:
                             return self._send_json({"error": "El número de páginas no es válido."}, 400)
 
+                err = _normalize_reading_state(updates, book)
+                if err:
+                    return self._send_json({"error": err}, 400)
+
                 if not updates:
                     return self._send_json({"error": "Sin campos editables válidos"}, 400)
 
@@ -3710,6 +3815,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     updates["language_source"] = "manual"
 
                 db_updates = dict(updates)
+                for _f in DNF_FIELDS:
+                    if db_updates.get(_f) == "":
+                        db_updates[_f] = None
                 if "custom_shelves" in db_updates:
                     db_updates["custom_shelves"] = json.dumps(db_updates["custom_shelves"], ensure_ascii=False)
                 if "genres" in db_updates:

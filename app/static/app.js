@@ -368,8 +368,174 @@
       read: "Leído",
       "currently-reading": "Leyendo",
       "to-read": "Por leer",
+      paused: "Pausado",
       forgotten: "Abandonado",
     }[s] || s || "—";
+  }
+
+  const DNF_REASONS = [
+    ["momento", "No era el momento"],
+    ["ritmo", "El ritmo"],
+    ["estilo", "El estilo"],
+    ["tema", "El tema no me interesa"],
+    ["otro", "Otro"],
+  ];
+  const DNF_APPROX = [
+    ["Apenas empecé", 5],
+    ["Primer cuarto", 20],
+    ["Hacia la mitad", 50],
+    ["Último tramo", 80],
+    ["Casi al final", 95],
+  ];
+
+  function dnfPositionText(b) {
+    const parts = [];
+    if (b.dnf_page) parts.push(`pág. ${b.dnf_page}${b.pages ? ` de ${b.pages}` : ""}`);
+    if (b.dnf_percent != null) parts.push(`${Math.round(b.dnf_percent)} %`);
+    return parts.join(" · ");
+  }
+
+  // Asks where the reader stopped. Resolves to the fields to save, or null if cancelled.
+  function askStop(book, kind) {
+    const pre = kind === "pause" ? "paused" : "dnf";
+    const dlg = $("#dnf-dialog");
+    if (!dlg || typeof dlg.showModal !== "function") return Promise.resolve({});
+    const slider = $("#dnf-slider"), readout = $("#dnf-readout"), sub = $("#dnf-readout-sub");
+    const pageWrap = $("#dnf-page-wrap"), pageInput = $("#dnf-page");
+    let mode = "percent", percent = book[`${pre}_percent`] ?? 0, reason = kind === "pause" ? "" : (book.dnf_reason || ""), approx = null;
+    const pages = book.pages || 0;
+    $("#dnf-book").textContent = book.title;
+    dlg.classList.toggle("is-pause", kind === "pause");
+    dlg.classList.toggle("is-abandon", kind !== "pause");
+    $("#dnf-title").textContent = kind === "pause" ? "¿Por dónde vas?" : "¿Hasta dónde has aguantado?";
+    $("#dnf-save").textContent = kind === "pause" ? "Pausar libro" : "Abandonar libro";
+    $("#dnf-skip").textContent = kind === "pause" ? "Pausar sin indicar" : "Abandonar sin indicar";
+    $("#dnf-reason-box").classList.toggle("hidden", kind === "pause");
+
+    const sync = () => {
+      const inPage = mode === "page" && pages;
+      slider.max = inPage ? pages : 100;
+      slider.value = inPage ? Math.round(percent * pages / 100) : percent;
+      pageInput.value = pages ? Math.round(percent * pages / 100) : "";
+      readout.textContent = inPage ? `pág. ${Math.round(percent * pages / 100)}` : `${Math.round(percent)} %`;
+      sub.textContent = pages ? (inPage ? `${Math.round(percent)} %` : `pág. ${Math.round(percent * pages / 100)} de ${pages}`) : "";
+      $$("#dnf-approx button").forEach(btn => btn.classList.toggle("active", Number(btn.dataset.pct) === approx));
+    };
+    const setMode = m => {
+      mode = m;
+      $$("#dnf-form [data-mode]").forEach(btn => btn.classList.toggle("active", btn.dataset.mode === m));
+      $('#dnf-form [data-pane="slider"]').classList.toggle("hidden", m === "approx");
+      $('#dnf-form [data-pane="approx"]').classList.toggle("hidden", m !== "approx");
+      pageWrap.classList.toggle("hidden", m !== "page");
+      sync();
+    };
+    $("#dnf-approx").innerHTML = DNF_APPROX.map(([lbl, pct]) => `<button type="button" class="toggle-chip" data-pct="${pct}">${esc(lbl)}</button>`).join("");
+    $("#dnf-reasons").innerHTML = DNF_REASONS.map(([k, lbl]) => `<button type="button" class="toggle-chip ${reason === k ? "active" : ""}" data-reason="${k}">${esc(lbl)}</button>`).join("");
+
+    return new Promise(resolve => {
+      let result = null;
+      const ac = new AbortController();
+      const on = (sel, ev, fn) => $(sel).addEventListener(ev, fn, { signal: ac.signal });
+      on("#dnf-slider", "input", () => { percent = mode === "page" && pages ? slider.value * 100 / pages : Number(slider.value); approx = null; sync(); });
+      on("#dnf-page", "input", () => { if (pages && pageInput.value !== "") { percent = Math.min(100, Number(pageInput.value) * 100 / pages); sync(); } });
+      on("#dnf-form", "click", e => {
+        const m = e.target.closest("[data-mode]");
+        if (m) return setMode(m.dataset.mode);
+        const a = e.target.closest("#dnf-approx button");
+        if (a) { approx = Number(a.dataset.pct); percent = approx; return sync(); }
+        const r = e.target.closest("[data-reason]");
+        if (r) {
+          reason = reason === r.dataset.reason ? "" : r.dataset.reason;
+          $$("#dnf-reasons button").forEach(btn => btn.classList.toggle("active", btn.dataset.reason === reason));
+        }
+      });
+      on("#dnf-form", "submit", e => {
+        e.preventDefault();
+        result = { [`${pre}_percent`]: Math.round(percent * 10) / 10 };
+        if (kind !== "pause") result.dnf_reason = reason;
+        if (pages) result[`${pre}_page`] = Math.round(percent * pages / 100);
+        dlg.close();
+      });
+      on("#dnf-skip", "click", () => { result = kind === "pause" ? {} : { dnf_reason: reason }; dlg.close(); });
+      on("#dnf-close", "click", () => dlg.close());
+      dlg.addEventListener("close", () => { ac.abort(); resolve(result); }, { once: true });
+      setMode("percent");
+      dlg.showModal();
+    });
+  }
+
+  // Where the reader left the book (abandoned or paused), as {percent, page} or null.
+  function stopPoint(b) {
+    const pre = b.shelf === "paused" ? "paused" : "dnf";
+    const percent = b[`${pre}_percent`], page = b[`${pre}_page`];
+    if (percent == null && !page) return null;
+    return { percent: percent ?? (b.pages ? page * 100 / b.pages : null), page };
+  }
+
+  // Asks how to pick the book back up. Resolves to {choice, percent} or null if cancelled.
+  function askResume(book) {
+    const dlg = $("#resume-dialog");
+    if (!dlg || typeof dlg.showModal !== "function") return Promise.resolve({ choice: "continue", percent: null });
+    const stop = stopPoint(book);
+    const pages = book.pages || 0;
+    const BACK = 10;
+    const fmt = pct => pct == null ? "" : (pages ? `pág. ${Math.round(pct * pages / 100)} · ` : "") + `${Math.round(pct)} %`;
+    $("#resume-book").textContent = book.title;
+    $("#resume-where").textContent = stop ? `Lo dejaste en ${fmt(stop.percent) || `pág. ${stop.page}`}.` : "No guardaste dónde lo dejaste.";
+    const backPct = stop && stop.percent != null ? Math.max(0, stop.percent - BACK) : null;
+    const opts = [
+      ["continue", "Seguir donde lo dejé", stop ? fmt(stop.percent) : ""],
+      ["back", "Retroceder un poco", backPct != null ? `${fmt(backPct)} (${BACK} % atrás)` : "Necesitas haber guardado dónde lo dejaste"],
+      ["start", "Volver al principio", "Empezar de cero"],
+    ];
+    $("#resume-options").innerHTML = opts.map(([k, lbl, hint], i) => `
+      <label class="resume-opt ${k === "back" && backPct == null ? "is-disabled" : ""}">
+        <input type="radio" name="resume-choice" value="${k}" ${i === 0 ? "checked" : ""} ${k === "back" && backPct == null ? "disabled" : ""} />
+        <span><strong>${esc(lbl)}</strong><small>${esc(hint)}</small></span>
+      </label>`).join("");
+    return new Promise(resolve => {
+      let result = null;
+      const ac = new AbortController();
+      $("#resume-form").addEventListener("submit", e => {
+        e.preventDefault();
+        const choice = $("#resume-form input[name=resume-choice]:checked")?.value || "continue";
+        result = { choice, percent: choice === "start" ? 0 : choice === "back" ? backPct : (stop ? stop.percent : null) };
+        dlg.close();
+      }, { signal: ac.signal });
+      $("#resume-close").addEventListener("click", () => dlg.close(), { signal: ac.signal });
+      dlg.addEventListener("close", () => { ac.abort(); resolve(result); }, { once: true });
+      dlg.showModal();
+    });
+  }
+
+  async function resumeBook(book) {
+    const pick = await askResume(book);
+    if (!pick) return;
+    const ok = await changeShelf(book, "currently-reading");
+    if (!ok || pick.percent == null) return;
+    const body = { percent: Math.round(pick.percent), note_text: { continue: "Retomado donde lo dejé", back: "Retomado unos pasos atrás", start: "Vuelve a empezar" }[pick.choice] };
+    if (book.pages) body.page = Math.round(pick.percent * book.pages / 100);
+    await fetch(`/api/books/${encodeURIComponent(book.id)}/progress`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    await reloadLibrary();
+    if (state.activeBook?.id === book.id) await openBookDetail(book.id, { skipHash: true });
+  }
+
+  async function changeShelf(book, shelf, extra = {}) {
+    const res = await fetch(`/api/books/${encodeURIComponent(book.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shelf, ...extra }),
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      showToast(j.error || "No se pudo cambiar el estado");
+      return false;
+    }
+    await reloadLibrary();
+    if (state.activeBook?.id === book.id) await openBookDetail(book.id, { skipHash: true });
+    return true;
   }
 
   function colorLabel(c) {
@@ -1496,6 +1662,10 @@
           </div>
           <div class="row-actions">
             ${writable && state.auth.hardcover && b.hc_book_id ? `<button type="button" class="btn-ghost btn-sm" id="btn-hc-sync-book">${esc(hcSyncLabel)}</button>` : ""}
+            ${writable && b.shelf === "currently-reading" ? `<button type="button" class="btn-ghost btn-sm" id="btn-pause-book">Pausar</button>` : ""}
+            ${writable && ["paused", "forgotten"].includes(b.shelf) ? `<button type="button" class="btn-ghost btn-sm" id="btn-resume-book">Retomar</button>` : ""}
+            ${writable && ["currently-reading", "paused", "to-read"].includes(b.shelf) ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Abandonar</button>` : ""}
+            ${writable && b.shelf === "forgotten" ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Cambiar punto de parada</button>` : ""}
             ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-edit-book">Editar ficha</button>` : ""}
             ${writable && isManualBook ? `<button type="button" class="btn-danger-link" id="btn-delete-book">Eliminar libro</button>` : ""}
           </div>
@@ -1515,6 +1685,16 @@
               <div class="m-lbl">Estado</div>
               <div class="m-val text-sm">${esc(shelfLabel(b.shelf))}</div>
             </div>
+            ${b.shelf === "forgotten" && (dnfPositionText(b) || b.dnf_reason) ? `<div class="metric-box">
+              <div class="m-lbl">Lo dejé en</div>
+              <div class="m-val text-sm">${esc(dnfPositionText(b) || "—")}</div>
+              ${b.dnf_reason ? `<div class="m-sub">${esc((DNF_REASONS.find(([k]) => k === b.dnf_reason) || [])[1] || b.dnf_reason)}</div>` : ""}
+            </div>` : ""}
+            ${b.shelf === "paused" && b.paused_at ? `<div class="metric-box">
+              <div class="m-lbl">Pausado desde</div>
+              <div class="m-val text-sm">${esc(b.paused_at.slice(0, 10))}</div>
+              ${b.paused_percent != null || b.paused_page ? `<div class="m-sub">Por ${esc([b.paused_page ? `pág. ${b.paused_page}` : "", b.paused_percent != null ? `${Math.round(b.paused_percent)} %` : ""].filter(Boolean).join(" · "))}</div>` : ""}
+            </div>` : ""}
             ${b.platform ? `<div class="metric-box">
               <div class="m-lbl">Formato</div>
               <div class="m-val text-sm">${esc(b.platform)}</div>
@@ -1542,7 +1722,7 @@
               <div>
                 <label>Estantería</label>
                 <select name="shelf">
-                  ${[["read", "Leído"], ["currently-reading", "Leyendo"], ["to-read", "Por leer"], ["forgotten", "Abandonado"]].map(([val, lbl]) => `<option value="${val}" ${b.shelf === val ? "selected" : ""}>${lbl}</option>`).join("")}
+                  ${[["read", "Leído"], ["currently-reading", "Leyendo"], ["to-read", "Por leer"], ["paused", "Pausado"], ["forgotten", "Abandonado"]].map(([val, lbl]) => `<option value="${val}" ${b.shelf === val ? "selected" : ""}>${lbl}</option>`).join("")}
                 </select>
               </div>
               <div>
@@ -2018,6 +2198,15 @@
       }
     });
 
+    $("#btn-pause-book")?.addEventListener("click", async () => {
+      const extra = await askStop(b, "pause");
+      if (extra) await changeShelf(b, "paused", extra);
+    });
+    $("#btn-resume-book")?.addEventListener("click", () => resumeBook(b));
+    $("#btn-abandon-book")?.addEventListener("click", async () => {
+      const extra = await askStop(b, "abandon");
+      if (extra) await changeShelf(b, "forgotten", extra);
+    });
     $("#btn-toggle-edit-book")?.addEventListener("click", () => $("#form-edit-book")?.classList.toggle("hidden"));
     $("#btn-cancel-edit-book")?.addEventListener("click", () => $("#form-edit-book")?.classList.add("hidden"));
     $("#form-edit-book")?.addEventListener("submit", async e => {
@@ -2055,6 +2244,11 @@
       if (!Object.keys(payload).length) {
         e.target.classList.add("hidden");
         return;
+      }
+      if (payload.shelf === "forgotten" || payload.shelf === "paused") {
+        const extra = await askStop(b, payload.shelf === "paused" ? "pause" : "abandon");
+        if (extra === null) return;
+        Object.assign(payload, extra);
       }
       if (subBtn) subBtn.disabled = true;
       try {

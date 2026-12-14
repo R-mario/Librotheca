@@ -234,9 +234,14 @@ def apply_manual_edits(
         for field in (
             "platform", "my_review", "private_notes", "decimal_rating", "primary_genre",
             "synopsis", "date_started", "date_read", "shelf", "language", "pages", "cover_path",
-            "custom_shelves",
+            "custom_shelves", "dnf_reason", "dnf_page", "dnf_percent", "dnf_at", "paused_at",
+            "paused_page", "paused_percent",
         ):
             if field not in ov or ov[field] is None:
+                continue
+            if field in ("dnf_reason", "dnf_page", "dnf_percent", "dnf_at", "paused_at", "paused_page", "paused_percent"):
+                # Personal reading-state fields: always kept; "" means cleared.
+                b[field] = ov[field] if ov[field] != "" else None
                 continue
             if field == "custom_shelves" and not isinstance(ov[field], list):
                 continue
@@ -494,7 +499,14 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH, meta: Dict = None):
             series_name TEXT,
             series_position REAL,
             series_total INTEGER,
-            series_catalog TEXT
+            series_catalog TEXT,
+            dnf_reason TEXT,
+            dnf_page INTEGER,
+            dnf_percent REAL,
+            dnf_at TEXT,
+            paused_at TEXT,
+            paused_page INTEGER,
+            paused_percent REAL
         );
 
         CREATE TABLE highlights (
@@ -563,7 +575,7 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH, meta: Dict = None):
                 ?,?,?,?,?,?,?,?,?,?,
                 ?,?,?,?,?,?,?,?,?,?,
                 ?,?,?,?,?,?,?,?,?,?,
-                ?,?,?,?,?,?,?,?,?,?,?
+                ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
             )
         """, (
             b["id"], b.get("goodreads_id"), b["title"], b.get("original_title"),
@@ -589,6 +601,9 @@ def build_sqlite(books: List[Dict], db_path: str = DB_PATH, meta: Dict = None):
             b.get("consensus_rating"), b.get("progress_count", 0),
             b.get("series_name"), b.get("series_position"), b.get("series_total"),
             json.dumps(b.get("series_catalog") or {}, ensure_ascii=False),
+            b.get("dnf_reason") or None, b.get("dnf_page"), b.get("dnf_percent"),
+            b.get("dnf_at") or None, b.get("paused_at") or None,
+            b.get("paused_page"), b.get("paused_percent"),
         ))
 
         for h in b.get("highlights") or []:

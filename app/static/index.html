@@ -250,6 +250,7 @@
             <option value="read" selected>Leídos</option>
             <option value="currently-reading">Leyendo</option>
             <option value="to-read">Por leer</option>
+            <option value="paused">Pausados</option>
             <option value="forgotten">Abandonados</option>
           </select>
 
@@ -509,6 +510,7 @@
                 <option value="to-read">Por leer</option>
                 <option value="read">Leídos</option>
                 <option value="currently-reading">Leyendo</option>
+                <option value="paused">Pausados</option>
                 <option value="forgotten">Abandonados</option>
               </select>
               <select id="bd-catalog-mode" class="hidden" aria-label="Filtro del catálogo general">
@@ -907,6 +909,12 @@
           </div>
           <div class="chart-box tall"><canvas id="ch-progress-deciles"></canvas></div>
         </div>
+        <div class="chart-card hidden">
+          <div class="chart-head">
+            <h3>Abandonos y pausas</h3>
+          </div>
+          <div id="dnf-stats" class="dnf-stats"></div>
+        </div>
       </div>
 
       <!-- Colores, velocidad y densidad -->
@@ -1172,10 +1180,7 @@
     <div class="modal-backdrop" id="add-book-backdrop"></div>
     <div class="center-dialog center-dialog-sm" role="dialog" aria-modal="true" aria-label="Añadir libro">
       <div class="center-dialog-head">
-        <div>
-          <h3>Añadir libro manualmente</h3>
-          <span class="muted text-xs">Se guarda en SQLite, manual_edits.json y Vault Markdown</span>
-        </div>
+        <h3>Añadir libro</h3>
         <button type="button" class="btn-ghost btn-icon-only" id="add-book-close" title="Cerrar" aria-label="Cerrar">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
             <path d="M4 4l8 8M12 4l-8 8" />
@@ -1200,6 +1205,7 @@
               <option value="currently-reading">Leyendo</option>
               <option value="to-read" selected>Por leer</option>
               <option value="read">Leído</option>
+              <option value="paused">Pausado</option>
               <option value="forgotten">Abandonado</option>
             </select>
           </div>
@@ -1700,6 +1706,47 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <dialog id="dnf-dialog" class="library-dialog dnf-dialog" aria-labelledby="dnf-title">
+    <form id="dnf-form" method="dialog">
+      <header><h2 id="dnf-title">¿Hasta dónde has aguantado?</h2><button type="button" aria-label="Cerrar" id="dnf-close">×</button></header>
+      <p id="dnf-book" class="dnf-book"></p>
+      <div class="dnf-modes" role="tablist" aria-label="Cómo indicar el punto de parada">
+        <button type="button" role="tab" class="btn-ghost btn-sm" data-mode="percent">Porcentaje</button>
+        <button type="button" role="tab" class="btn-ghost btn-sm" data-mode="page">Página</button>
+        <button type="button" role="tab" class="btn-ghost btn-sm" data-mode="approx">Aproximado</button>
+      </div>
+      <div class="dnf-pane" data-pane="slider">
+        <div class="dnf-readout"><output id="dnf-readout" class="mono">0 %</output><span id="dnf-readout-sub" class="dnf-sub"></span></div>
+        <input type="range" id="dnf-slider" min="0" max="100" step="1" value="0" aria-label="Punto de parada" />
+        <div class="dnf-slider-scale mono" aria-hidden="true"><span>Inicio</span><span>Final</span></div>
+        <label class="dnf-page-input hidden" id="dnf-page-wrap">Página exacta
+          <input type="number" id="dnf-page" min="0" max="100000" inputmode="numeric" />
+        </label>
+      </div>
+      <div class="dnf-pane hidden" data-pane="approx">
+        <div class="chip-row" id="dnf-approx"></div>
+      </div>
+      <fieldset class="dnf-reason" id="dnf-reason-box">
+        <legend>Motivo (opcional)</legend>
+        <div class="chip-row" id="dnf-reasons"></div>
+      </fieldset>
+      <div class="row-actions dnf-actions">
+        <button type="button" class="btn-ghost" id="dnf-skip">Abandonar sin indicar</button>
+        <button type="submit" class="btn-primary" id="dnf-save">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="resume-dialog" class="library-dialog resume-dialog" aria-labelledby="resume-title">
+    <form id="resume-form" method="dialog">
+      <header><h2 id="resume-title">Retomar libro</h2><button type="button" aria-label="Cerrar" id="resume-close">×</button></header>
+      <p id="resume-book" class="dnf-book"></p>
+      <p id="resume-where" class="dnf-sub"></p>
+      <div id="resume-options" class="resume-options"></div>
+      <div class="row-actions dnf-actions"><button type="submit" class="btn-primary">Retomar</button></div>
+    </form>
+  </dialog>
 
   <dialog id="wrapped" aria-labelledby="wrapped-title">
     <div class="wrapped-stage">

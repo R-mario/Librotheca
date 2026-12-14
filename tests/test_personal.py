@@ -323,6 +323,28 @@ class TestPersonalLibrary(HttpTest):
         self.assertEqual(after["private_notes"], "Una nota solo mía")
         self.assertEqual(len(self.call("library")["books"]), 5)
 
+    def test_abandon_pause_and_resume_keep_reading_state(self):
+        self.import_csv()
+        book = "books/goodreads:105"  # 250 pages
+        done = self.call(book, {"shelf": "forgotten", "dnf_page": 100, "dnf_reason": "ritmo"}, method="PATCH")
+        self.assertEqual((done["shelf"], done["dnf_page"], done["dnf_percent"], done["dnf_reason"]), ("forgotten", 100, 40.0, "ritmo"))
+        self.assertTrue(done["dnf_at"])
+        self.call(book, {"dnf_percent": 140}, method="PATCH", status=400)
+        self.call(book, {"dnf_reason": "inventado"}, method="PATCH", status=400)
+        self.import_csv(include_reviews=False)  # re-import must keep the stopping point
+        again = self.call(book)
+        self.assertEqual((again["shelf"], again["dnf_percent"]), ("forgotten", 40.0))
+        paused = self.call(book, {"shelf": "paused", "paused_page": 125}, method="PATCH")
+        self.assertEqual(paused["shelf"], "paused")
+        self.assertTrue(paused["paused_at"])
+        self.assertEqual(paused["paused_percent"], 50.0)
+        self.assertIsNone(paused["dnf_percent"])
+        resumed = self.call(book, {"shelf": "currently-reading"}, method="PATCH")
+        self.assertIsNone(resumed["paused_at"])
+        self.assertIsNone(resumed["paused_percent"])
+        self.call(book, {"shelf": "forgotten", "dnf_percent": 60}, method="PATCH")
+        self.assertEqual(self.call(book)["dnf_page"], 150)
+
     def test_primary_web_import_survives_rebuild_with_same_local_export(self):
         import build_outputs
 

@@ -103,7 +103,14 @@ CREATE TABLE IF NOT EXISTS books (
     series_name TEXT,
     series_position REAL,
     series_total INTEGER,
-    series_catalog TEXT
+    series_catalog TEXT,
+    dnf_reason TEXT,
+    dnf_page INTEGER,
+    dnf_percent REAL,
+    dnf_at TEXT,
+    paused_at TEXT,
+    paused_page INTEGER,
+    paused_percent REAL
 );
 
 CREATE TABLE IF NOT EXISTS highlights (

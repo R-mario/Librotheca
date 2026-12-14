@@ -6464,3 +6464,26 @@ button.pick-cover:hover { box-shadow: var(--cover-shadow-hover); }
 .viewing-other .nav-tab[data-view="discover"] {
   display: none;
 }
+
+/* Abandonar: ¿por dónde lo dejaste? */
+.dnf-book { margin: 4px 0 14px; font-family: var(--font-serif, inherit); color: var(--text-secondary); }
+.dnf-modes { display: flex; gap: 6px; margin-bottom: 14px; }
+.dnf-modes .active, .toggle-chip.active { border-color: var(--accent); color: var(--text); }
+.dnf-readout { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.dnf-readout output { font-size: 28px; color: var(--text); }
+.dnf-sub { font-size: 12px; color: var(--text-secondary); }
+#dnf-slider { width: 100%; accent-color: var(--accent); }
+.dnf-slider-scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-secondary); }
+.dnf-page-input { display: block; margin-top: 12px; font-size: 12px; color: var(--text-secondary); }
+.dnf-reason { border: 0; padding: 0; margin: 18px 0 0; }
+.dnf-reason legend { font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; padding: 0; }
+.dnf-actions { margin-top: 20px; justify-content: space-between; }
+.dnf-stats p { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
+.dnf-stats .dnf-lead { font-size: 15px; color: var(--text); }
+.dnf-reasons { list-style: none; padding: 0; margin: 0 0 8px; font-size: 13px; }
+.dnf-reasons li { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.resume-options { display: grid; gap: 8px; margin-top: 14px; }
+.resume-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-control); cursor: pointer; }
+.resume-opt:has(input:checked) { border-color: var(--accent); }
+.resume-opt.is-disabled { opacity: .5; cursor: not-allowed; }
+.resume-opt small { display: block; font-size: 12px; color: var(--text-secondary); }

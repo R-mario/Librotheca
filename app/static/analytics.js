@@ -113,6 +113,7 @@ window.LibraryAnalytics = (function () {
       "contrarian-highlights": compared.some(b => (b.decimal_rating || b.my_rating) !== (b.average_rating || b.consensus_rating || b.hc_rating)),
       "ec-circadian": data.circadian?.timestamped_highlights,
       "ch-progress-deciles": data.progress_deciles?.some(Boolean),
+      "dnf-stats": data.dnf?.count || data.dnf?.paused,
       "ch-colors": Object.keys(data.colors?.counts || {}).length,
       "ch-speed": data.reading_speed?.measured_books,
       "ch-density": books.some(b => b.highlight_count >= 3 && b.highlight_density > 0),
@@ -641,6 +642,23 @@ window.LibraryAnalytics = (function () {
         },
       },
     });
+
+    // Abandonos y pausas
+    const dnfEl = document.getElementById("dnf-stats");
+    if (dnfEl) {
+      const d = analytics.dnf || {};
+      const labels = { momento: "No era el momento", ritmo: "El ritmo", estilo: "El estilo", tema: "El tema no me interesa", otro: "Otro motivo" };
+      const lines = [];
+      if (d.median_percent != null) {
+        const where = d.median_page ? `la página ${d.median_page} (${Math.round(d.median_percent)} %)` : `el ${Math.round(d.median_percent)} %`;
+        lines.push(`<p class="dnf-lead">Sueles abandonar hacia ${where}.</p>`);
+      }
+      if (d.count) lines.push(`<p>${d.count} abandonado${d.count === 1 ? "" : "s"}${d.with_position < d.count ? `, ${d.with_position} con punto de parada` : ""}.</p>`);
+      const reasons = Object.entries(d.reasons || {}).sort((a, b) => b[1] - a[1]);
+      if (reasons.length) lines.push(`<ul class="dnf-reasons">${reasons.map(([k, n]) => `<li><span>${esc(labels[k] || k)}</span><strong class="mono">${n}</strong></li>`).join("")}</ul>`);
+      if (d.paused) lines.push(`<p>${d.paused} pausado${d.paused === 1 ? "" : "s"} ahora mismo.</p>`);
+      dnfEl.innerHTML = lines.join("");
+    }
 
     // 11. Colores y apuntes
     const colStats = analytics.colors || { counts: {}, notes: {} };

@@ -16,7 +16,7 @@ Base visual y de identidad, y quick wins que reutilizan piezas existentes.
 
 ## Siguiente
 Registro de lecturas: el orden importa (#16 es la base).
-- [ ] #15 Abandonar y pausar
+- [x] #15 Abandonar y pausar
 - [ ] #16 Lecturas y relecturas → #12 Puntuación → #13 Preguntas al terminar → #10 Compatibilidad con amigos
 
 ## Después
