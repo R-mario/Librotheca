@@ -84,7 +84,7 @@ from annotation_import import MAX_UPLOAD, import_annotations  # noqa: E402
 from quote_context import get_quote_context, has_ebook_sources, invalidate_catalog_cache  # noqa: E402
 from discovery import recommend_external  # noqa: E402
 from recommender import compute_recommendations  # noqa: E402
-from users import UserStore, get_library_stats, init_empty_library_db  # noqa: E402
+from users import DEFAULT_PUBLIC_PREFS, UserStore, get_library_stats, init_empty_library_db, normalize_public_prefs  # noqa: E402
 from utils import (  # noqa: E402
     COLOR_MAP_HEX,
     get_macro_genres,
@@ -844,12 +844,67 @@ def _parse_pos_int(raw, *, min_val: int = 0, max_val: int = 1000000):
     return None
 
 
-def _sanitize_book_for_visitor(book: dict) -> dict:
+def _visitor_profile_prefs(ctx: dict):
+    if not ctx or ctx.get("can_write_target") or not ctx.get("is_viewing_other"):
+        return None
+    owner = ctx.get("owner")
+    if not owner:
+        return None
+    return normalize_public_prefs(owner.get("public_prefs"))
+
+
+def _sanitize_book_for_visitor(book: dict, prefs: dict = None) -> dict:
     if not book:
         return book
     clean = dict(book)
     clean["private_notes"] = ""
+    if prefs is not None:
+        if not prefs.get("show_reviews", True):
+            clean["my_review"] = ""
+        if not prefs.get("show_highlights", True):
+            clean["highlight_count"] = 0
+        if not prefs.get("show_diary", False):
+            clean["progress_count"] = 0
     return clean
+
+
+def _sanitize_hl_for_visitor(hl: dict, prefs: dict = None) -> dict:
+    if not hl:
+        return hl
+    if prefs is not None and not prefs.get("show_notes", False):
+        clean = dict(hl)
+        clean["note"] = ""
+        return clean
+    return hl
+
+
+def _sanitize_analytics_for_visitor(analytics: dict, prefs: dict = None) -> dict:
+    if not analytics or prefs is None:
+        return analytics
+    if not prefs.get("show_stats", True):
+        return {}
+    out = dict(analytics)
+    if not prefs.get("show_highlights", True):
+        out["colors"] = {}
+    if isinstance(out.get("wrapped"), dict):
+        wrapped = dict(out["wrapped"])
+        by_year = wrapped.get("by_year")
+        if isinstance(by_year, dict):
+            new_by_year = {}
+            for yr, ydata in by_year.items():
+                if not isinstance(ydata, dict):
+                    new_by_year[yr] = ydata
+                    continue
+                yd = dict(ydata)
+                if not prefs.get("show_reviews", True):
+                    yd["reviews"] = []
+                    yd["review"] = None
+                if not prefs.get("show_highlights", True):
+                    yd["highlights_created"] = 0
+                new_by_year[yr] = yd
+            wrapped["by_year"] = new_by_year
+        out["wrapped"] = wrapped
+    return out
 
 
 def _load_auth_config(args) -> dict:
@@ -1016,6 +1071,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if target and target.strip().lower() != (st.get("user") or {}).get("username"):
                 self._send_json({"error": "Solo puedes modificar tu propia biblioteca"}, 403)
                 return False
+            if (self.headers.get("X-Library-Preview") or "").strip() in ("1", "true") and parsed_path.path != "/api/account":
+                self._send_json({"error": "Sal de la vista previa para hacer cambios"}, 403)
+                return False
         if not st["can_write"]:
             msg = (
                 "Modo solo lectura: inicia sesión para hacer cambios"
@@ -1066,6 +1124,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
         if not requested_u:
             requested_u = (self.headers.get("X-Library-User") or "").strip().lower()
 
+        preview_public = (
+            (isinstance(qs, dict) and (qs.get("preview", [""])[0] or "").strip() in ("1", "true"))
+            or (self.headers.get("X-Library-Preview") or "").strip() in ("1", "true")
+        )
+
         if requested_u:
             target = USER_STORE.get_user_by_username(requested_u)
             if not target or not target.get("is_active"):
@@ -1075,6 +1138,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
             )
             if not (target.get("library_public") or is_self):
                 return None, ("Esta biblioteca es privada", 403)
+            viewing_as_visitor = (not is_self) or preview_public
             st = USER_STORE.resolve_storage(target)
             st["owner"] = {
                 "id": target["id"],
@@ -1082,9 +1146,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 "display_name": target["display_name"],
                 "is_primary": bool(target["is_primary"]),
                 "library_public": bool(target["library_public"]),
+                "public_prefs": normalize_public_prefs(target.get("public_prefs")),
             }
-            st["can_write_target"] = bool(auth.get("can_write") and is_self)
-            st["is_viewing_other"] = not is_self
+            st["can_write_target"] = bool(auth.get("can_write") and is_self and not preview_public)
+            st["is_viewing_other"] = viewing_as_visitor
+            st["is_preview"] = bool(is_self and preview_public)
             st["is_admin"] = bool(auth.get("is_admin"))
             st["library_private"] = False
             return st, None
@@ -1108,6 +1174,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 "display_name": primary["display_name"],
                 "is_primary": True,
                 "library_public": bool(primary["library_public"]),
+                "public_prefs": normalize_public_prefs(primary.get("public_prefs")),
             }
             if primary
             else None
@@ -1304,6 +1371,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
             raise ValueError("Se esperaban campos de texto")
         if any(not isinstance(body.get(key, False), bool) for key in ("is_active", "library_public")):
             raise ValueError("Se esperaban campos booleanos")
+        if "public_prefs" in body:
+            pp = body["public_prefs"]
+            if not isinstance(pp, dict) or any(not isinstance(v, bool) for v in pp.values()):
+                raise ValueError("Preferencias de perfil inválidas")
         return body
 
     def do_GET(self):
@@ -1391,6 +1462,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     "role": u["role"],
                     "is_primary": u["is_primary"],
                     "library_public": u["library_public"],
+                    "public_prefs": normalize_public_prefs(u.get("public_prefs")),
                     "created_at": u["created_at"],
                     "last_login_at": u["last_login_at"],
                 },
@@ -1430,14 +1502,15 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 })
             conn = _conn(ctx)
             try:
+                v_prefs = _visitor_profile_prefs(ctx)
                 books = [enrich_from_catalog(_row_to_book(r)) for r in conn.execute("SELECT * FROM books").fetchall()]
                 for b in books:
                     b["cover_missing"] = _is_bad_cover(b.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
-                    books = [_sanitize_book_for_visitor(b) for b in books]
-                analytics = _get_analytics_cached(conn, ctx)
+                    books = [_sanitize_book_for_visitor(b, v_prefs) for b in books]
+                analytics = _sanitize_analytics_for_visitor(_get_analytics_cached(conn, ctx), v_prefs)
                 meta = _get_meta_cached(conn, ctx) if ctx["can_write_target"] else {}
-                reading_goals = _load_reading_goals(ctx)
+                reading_goals = {} if (v_prefs is not None and not v_prefs.get("show_stats", True)) else _load_reading_goals(ctx)
                 return self._send_json({
                     "books": books,
                     "analytics": analytics,
@@ -1447,6 +1520,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     "library_owner": ctx.get("owner"),
                     "can_write_library": bool(ctx["can_write_target"]),
                     "is_viewing_other": bool(ctx["is_viewing_other"]),
+                    "is_preview": bool(ctx.get("is_preview")),
+                    "profile_prefs": v_prefs if v_prefs is not None else normalize_public_prefs((ctx.get("owner") or {}).get("public_prefs")),
                     "library_private": False,
                 })
             finally:
@@ -1485,22 +1560,29 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 row = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
                 if not row:
                     return self._send_json({"error": "Libro no encontrado"}, 404)
+                v_prefs = _visitor_profile_prefs(ctx)
                 book = enrich_from_catalog(_row_to_book(row))
                 book["cover_missing"] = _is_bad_cover(book.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
-                    book = _sanitize_book_for_visitor(book)
-                hls = [
-                    _row_to_hl(r) for r in conn.execute("""
-                        SELECT * FROM highlights WHERE book_id = ?
-                        ORDER BY COALESCE(book_progress, 2.0), COALESCE(page_number, 99999), created_at
-                    """, (book_id,)).fetchall()
-                ]
-                progs = [
-                    dict(r) for r in conn.execute("""
-                        SELECT * FROM progress_updates WHERE book_id = ?
-                        ORDER BY created_at
-                    """, (book_id,)).fetchall()
-                ]
+                    book = _sanitize_book_for_visitor(book, v_prefs)
+                if v_prefs is not None and not v_prefs.get("show_highlights", True):
+                    hls = []
+                else:
+                    hls = [
+                        _sanitize_hl_for_visitor(_row_to_hl(r), v_prefs) for r in conn.execute("""
+                            SELECT * FROM highlights WHERE book_id = ?
+                            ORDER BY COALESCE(book_progress, 2.0), COALESCE(page_number, 99999), created_at
+                        """, (book_id,)).fetchall()
+                    ]
+                if v_prefs is not None and not v_prefs.get("show_diary", False):
+                    progs = []
+                else:
+                    progs = [
+                        dict(r) for r in conn.execute("""
+                            SELECT * FROM progress_updates WHERE book_id = ?
+                            ORDER BY created_at
+                        """, (book_id,)).fetchall()
+                    ]
                 book["highlights"] = hls
                 book["progress_updates"] = progs
                 return self._send_json(book)
@@ -1775,6 +1857,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": ctx_err[0]}, ctx_err[1])
             if ctx.get("library_private"):
                 return self._send_json({"total": 0, "items": []})
+            v_prefs = _visitor_profile_prefs(ctx)
+            if v_prefs is not None and not v_prefs.get("show_diary", False):
+                return self._send_json({"total": 0, "items": []})
             q = (qs.get("q", [""])[0] or "").strip().lower()
             only_notes = (qs.get("has_note", [""])[0] or "").strip() == "1"
             conn = _conn(ctx)
@@ -1876,10 +1961,13 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": ctx_err[0]}, ctx_err[1])
             if ctx.get("library_private"):
                 return self._send_json({"items": []})
+            v_prefs = _visitor_profile_prefs(ctx)
+            if v_prefs is not None and not v_prefs.get("show_highlights", True):
+                return self._send_json({"items": []})
             hl_id = urllib.parse.unquote(m_rel.group(1))
             conn = _conn(ctx)
             try:
-                items = [_row_to_hl(r) for r in find_related_highlights(conn, hl_id, limit=5)]
+                items = [_sanitize_hl_for_visitor(_row_to_hl(r), v_prefs) for r in find_related_highlights(conn, hl_id, limit=5)]
                 return self._send_json({"items": items})
             finally:
                 conn.close()
@@ -1891,6 +1979,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": ctx_err[0]}, ctx_err[1])
             if ctx.get("library_private"):
                 return self._send_json({"error": "Esta biblioteca es privada"}, 403)
+            v_prefs = _visitor_profile_prefs(ctx)
+            if v_prefs is not None and not v_prefs.get("show_highlights", True):
+                return self._send_json({"error": "Las citas de este perfil no son públicas"}, 403)
             hl_id = urllib.parse.unquote(m_ctx.group(1))
             try:
                 radius = max(1, min(12, int((qs.get("radius", ["2"])[0] or "2"))))
@@ -1908,6 +1999,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 )
                 if err:
                     return self._send_json({"error": err[0]}, err[1])
+                if v_prefs is not None and not v_prefs.get("show_notes", False) and isinstance(ctx_payload, dict):
+                    for key in ("highlight", "prev_highlight", "next_highlight"):
+                        if isinstance(ctx_payload.get(key), dict):
+                            ctx_payload[key] = _sanitize_hl_for_visitor(ctx_payload[key], v_prefs)
                 return self._send_json(ctx_payload)
             finally:
                 conn.close()
@@ -1918,10 +2013,19 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": ctx_err[0]}, ctx_err[1])
             if ctx.get("library_private"):
                 return self._send_json({"total": 0, "items": []})
+            v_prefs = _visitor_profile_prefs(ctx)
+            export_fmt = (qs.get("format", [""])[0] or "").strip().lower()
+            if v_prefs is not None and not v_prefs.get("show_highlights", True):
+                if export_fmt == "anki":
+                    return self._send_json({"error": "Las citas de este perfil no son públicas"}, 403)
+                return self._send_json({"total": 0, "items": []})
+            hide_hl_notes = bool(v_prefs is not None and not v_prefs.get("show_notes", False))
             q = (qs.get("q", [""])[0] or "").strip()
             color = (qs.get("color", [""])[0] or "").strip()
             source = (qs.get("source", [""])[0] or "").strip()
             has_note = (qs.get("has_note", [""])[0] or "").strip()
+            if hide_hl_notes and has_note == "1":
+                return self._send_json({"total": 0, "items": []})
             favorite = (qs.get("favorite", [""])[0] or "").strip()
             tag = (qs.get("tag", [""])[0] or "").strip().lower()
             genre = (qs.get("genre", [""])[0] or "").strip()
@@ -1929,7 +2033,6 @@ class LibraryHandler(BaseHTTPRequestHandler):
             year = (qs.get("year", [""])[0] or "").strip()
             random_one = (qs.get("random", [""])[0] or "").strip() == "1"
             review_mode = (qs.get("review_mode", [""])[0] or "").strip() == "1"
-            export_fmt = (qs.get("format", [""])[0] or "").strip().lower()
             try:
                 limit = min(500, max(1, int(qs.get("limit", ["80"])[0] or 80)))
             except ValueError:
@@ -1948,7 +2051,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 if q:
                     tokens = re.findall(r"[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ]+", q)
                     if tokens:
-                        fts_q = " AND ".join(f'"{t}"*' for t in tokens)
+                        if hide_hl_notes:
+                            fts_q = " AND ".join(f'{{book_title author quote chapter}} : "{t}"*' for t in tokens)
+                        else:
+                            fts_q = " AND ".join(f'"{t}"*' for t in tokens)
                         join_fts = "JOIN highlights_fts fts ON fts.highlight_id = h.id"
                         where.append("highlights_fts MATCH ?")
                         params.append(fts_q)
@@ -2010,7 +2116,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     {order_sql}
                     LIMIT ? OFFSET ?
                 """
-                rows = [_row_to_hl(r) for r in conn.execute(rows_sql, params + [eff_limit, eff_offset]).fetchall()]
+                rows = [_sanitize_hl_for_visitor(_row_to_hl(r), v_prefs) for r in conn.execute(rows_sql, params + [eff_limit, eff_offset]).fetchall()]
 
                 if export_fmt == "anki":
                     # Anki-ready TSV (Front \t Back \t Tags)
@@ -3317,6 +3423,8 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 kwargs["display_name"] = body.get("display_name")
             if "library_public" in body:
                 kwargs["library_public"] = body["library_public"]
+            if "public_prefs" in body:
+                kwargs["public_prefs"] = body["public_prefs"]
             new_pw = body.get("new_password")
             if new_pw:
                 cur_pw = body.get("current_password") or ""
@@ -3347,7 +3455,7 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 body = self._read_credentials()
             except Exception:
                 return self._send_json({"error": "JSON inválido"}, 400)
-            if {"password", "new_password", "library_public"} & body.keys():
+            if {"password", "new_password", "library_public", "public_prefs"} & body.keys():
                 return self._send_json({"error": "Solo el titular puede modificar estos datos desde su cuenta."}, 403)
             kwargs = {key: body[key] for key in ("display_name", "role", "is_active") if key in body}
             updated_u, err = USER_STORE.update_user(target_id, **kwargs)
@@ -3800,7 +3908,7 @@ def main():
         account = USER_STORE.get_user_by_username(args.reset_password)
         if not account:
             parser.error("Usuario no encontrado")
-        pwd = getpass.getpass(f"Nueva contraseña para @{account['username']} (mínimo 10 caracteres): ")
+        pwd = getpass.getpass(f"Nueva contraseña para @{account['username']} (mínimo 8 caracteres): ")
         if getpass.getpass("Repite la contraseña: ") != pwd:
             parser.error("Las contraseñas no coinciden")
         _, error = USER_STORE.update_user(account["id"], password=pwd)
@@ -3812,7 +3920,7 @@ def main():
     if args.create_admin:
         uname = input("Nombre de usuario del administrador (ej. mario): ").strip()
         dname = input("Nombre visible (ej. Mario): ").strip()
-        pwd = getpass.getpass("Contraseña (mínimo 10 caracteres): ")
+        pwd = getpass.getpass("Contraseña (mínimo 8 caracteres): ")
         pwd2 = getpass.getpass("Repite la contraseña: ")
         if pwd != pwd2:
             print("ERROR: Las contraseñas no coinciden.")

@@ -203,6 +203,90 @@ class TestAccounts(HttpTest):
             self.assertEqual(sorted(pool.map(redeem, ("first", "second"))), [201, 400])
         self.assertEqual(len(self.call("admin/users")["items"]), 2)
 
+    def test_public_profile_visibility_and_privacy_controls(self):
+        self.start(sample=True)
+        setup_owner(self.owner, self.base)
+        reader = session()
+        code = self.call("admin/invitations", {}, status=201)["invitation"]["code"]
+        uid = self.call("auth/register", dict(READER, code=code), status=201, who=reader)["user"]["id"]
+
+        # Add a highlight with a secret personal note and a diary entry on owner's book
+        self.call("books/test:1/highlights", {
+            "quote": "Frase pública memorable",
+            "note": "secretoexclusivo del margen",
+        }, status=201)
+        self.call("books/test:1/progress", {
+            "page": 42,
+            "note_text": "Entrada privada del diario",
+        }, status=201)
+
+        # Admin cannot change another user's public_prefs
+        self.call("admin/users/" + uid, {"public_prefs": {"show_diary": True}}, method="PATCH", status=403)
+
+        # Owner enables public profile with defaults (reviews/highlights/stats ON; notes/diary OFF)
+        res = self.call("account", {"library_public": True}, method="PATCH")
+        self.assertTrue(res["user"]["library_public"])
+        self.assertFalse(res["user"]["public_prefs"]["show_notes"])
+        self.assertFalse(res["user"]["public_prefs"]["show_diary"])
+
+        # Reader visits owner's public profile
+        lib = self.call("library?u=owner", who=reader)
+        self.assertTrue(lib["is_viewing_other"])
+        self.assertFalse(lib["can_write_library"])
+        book = lib["books"][0]
+        self.assertEqual(book["private_notes"], "")
+        self.assertEqual(book["progress_count"], 0)
+        self.assertEqual(book["highlight_count"], 1)
+        self.assertTrue(lib["analytics"])
+
+        detail = self.call("books/test:1?u=owner", who=reader)
+        self.assertEqual(detail["private_notes"], "")
+        self.assertEqual(detail["progress_updates"], [])
+        self.assertEqual(len(detail["highlights"]), 1)
+        self.assertEqual(detail["highlights"][0]["quote"], "Frase pública memorable")
+        self.assertEqual(detail["highlights"][0]["note"], "")
+
+        # Diary endpoint & hidden-note search do not leak private content
+        self.assertEqual(self.call("progress?u=owner", who=reader)["items"], [])
+        self.assertEqual(self.call("highlights?u=owner&has_note=1", who=reader)["total"], 0)
+        self.assertEqual(self.call("highlights?u=owner&q=secretoexclusivo", who=reader)["total"], 0)
+        self.assertEqual(self.call("highlights?u=owner&q=memorable", who=reader)["total"], 1)
+
+        # Reader cannot write to owner's library even when public
+        self.call("books/test:1/progress?u=owner", {"page": 99}, status=403, who=reader)
+
+        # Owner preview mode sees sanitized visitor view and blocks writes
+        prev = self.call("library?u=owner&preview=1")
+        self.assertTrue(prev["is_viewing_other"])
+        self.assertTrue(prev["is_preview"])
+        self.assertEqual(prev["books"][0]["private_notes"], "")
+        self.call("books/test:1/progress", {"page": 50}, status=403, headers={"X-Library-Preview": "1"})
+
+        # Owner restricts reviews, highlights, and stats
+        self.call("account", {
+            "library_public": True,
+            "public_prefs": {
+                "show_reviews": False,
+                "show_highlights": False,
+                "show_notes": False,
+                "show_diary": False,
+                "show_stats": False,
+            },
+        }, method="PATCH")
+        lib2 = self.call("library?u=owner", who=reader)
+        self.assertEqual(lib2["books"][0]["my_review"], "")
+        self.assertEqual(lib2["books"][0]["highlight_count"], 0)
+        self.assertEqual(lib2["analytics"], {})
+        self.assertEqual(lib2["reading_goals"], {})
+        self.assertEqual(self.call("highlights?u=owner", who=reader)["total"], 0)
+        detail2 = self.call("books/test:1?u=owner", who=reader)
+        self.assertEqual(detail2["highlights"], [])
+
+        # Guest (no login) can view public profile too
+        guest_lib = self.call("library?u=owner", who=session())
+        self.assertTrue(guest_lib["is_viewing_other"])
+        self.assertEqual(guest_lib["books"][0]["private_notes"], "")
+
 
 class TestPersonalLibrary(HttpTest):
     def setUp(self):

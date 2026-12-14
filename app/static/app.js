@@ -67,6 +67,11 @@
     coversPollTimer: null,
     suppressHashSync: false,
     auth: { can_read: false, can_write: false, requires_login: true },
+    libraryOwner: null,
+    viewingOther: false,
+    canWriteLibrary: false,
+    profilePrefs: null,
+    hasStats: true,
     hasQuotes: false,
   };
 
@@ -87,7 +92,7 @@
   }
 
   function canWrite() {
-    return !!state.auth?.can_write;
+    return !!state.auth?.can_write && !!state.canWriteLibrary && !state.viewingOther;
   }
 
   function closeMobileMenu() {
@@ -109,7 +114,13 @@
     if (local && !(known?.cover_missing && local === known.cover_path)) {
       const base = "/" + local.split("/").map(encodeURIComponent).join("/");
       const ver = bookId ? state.coverVersions[bookId] : 0;
-      return ver ? `${base}?v=${ver}` : base;
+      const params = new URLSearchParams();
+      if (ver) params.set("v", String(ver));
+      if (state.viewingOther && state.libraryOwner?.username) {
+        params.set("u", state.libraryOwner.username);
+      }
+      const q = params.toString();
+      return q ? `${base}?${q}` : base;
     }
     const url = remote || known?.cover_url;
     return url && /^https:\/\//.test(url) && !state.unavailableCovers.has(url) ? url : "";
@@ -522,7 +533,7 @@
         getAnalytics: () => state.analytics,
         getGenres: getGenreOptions,
         quoteOptions: id => ({
-          local: !!state.auth.local_context,
+          local: !!state.auth.local_context && canWrite(),
           adjacent: state.coverBooks?.get(id)?.highlight_count > 1,
           related: state.booksWithHighlights > 1,
         }),
@@ -598,6 +609,14 @@
     state.meta = data.meta || {};
     state.taxonomy = data.taxonomy || { genres: [], non_fiction_genres: [] };
     state.readingGoals = data.reading_goals || {};
+    state.libraryOwner = data.library_owner || state.auth.user || null;
+    state.viewingOther = Boolean(data.is_viewing_other);
+    state.canWriteLibrary = Boolean(data.can_write_library);
+    state.profilePrefs = data.profile_prefs || null;
+    state.hasStats = !(state.viewingOther && state.profilePrefs && state.profilePrefs.show_stats === false);
+    window.LibraryAccounts?.updateProfileBanner?.(data);
+    document.body.classList.toggle("is-readonly", !canWrite());
+    document.body.classList.toggle("viewing-other", state.viewingOther);
     clearTimeout(state.analyticsRenderTimer);
     state.analyticsRenderTimer = null;
     state.analyticsRendered = false;
@@ -608,7 +627,8 @@
 
     const readBooks = state.books.filter(b => b.shelf === "read");
 
-    $("#brand-sub").textContent = state.auth.user ? "@" + state.auth.user.username : "";
+    const ownerName = state.libraryOwner?.display_name || state.libraryOwner?.username || "";
+    $("#brand-sub").textContent = state.libraryOwner?.username ? "@" + state.libraryOwner.username : "";
     state.highlightCount = state.books.reduce((n, b) => n + (b.highlight_count || 0), 0);
     state.booksWithHighlights = state.books.filter(b => b.highlight_count > 0).length;
     const hasHighlights = state.highlightCount > 0;
@@ -622,6 +642,22 @@
     $("#library-welcome").classList.toggle("hidden", state.books.length > 0 || !canWrite());
     $(".nav-tab[data-view=quotes]").classList.toggle("hidden", !state.hasQuotes);
     $(".nav-tab[data-view=quotes] .nav-tab-label").textContent = hasHighlights ? "Citas" : "Diario";
+    $(".nav-tab[data-view=analytics]").classList.toggle("hidden", !state.hasStats);
+    $(".nav-tab[data-view=year]").classList.toggle("hidden", !state.hasStats);
+    $(".nav-tab[data-view=year] .nav-tab-label").textContent = state.viewingOther ? "Su año" : "Tu año";
+    const yearHeading = $("#view-year h1");
+    if (yearHeading) {
+      yearHeading.textContent = state.viewingOther && ownerName ? `Año de ${ownerName}` : "Tu año en libros";
+    }
+    const hideNotesFilter = Boolean(state.viewingOther && state.profilePrefs && !state.profilePrefs.show_notes);
+    if (hideNotesFilter) state.detailOnlyNotes = false;
+    $("#q-has-note")?.closest("label")?.classList.toggle("hidden", hideNotesFilter);
+    if (hideNotesFilter && $("#q-has-note")) $("#q-has-note").checked = false;
+    $("#chk-has-notes")?.closest("label")?.classList.toggle("hidden", hideNotesFilter);
+    if (hideNotesFilter && $("#chk-has-notes")) $("#chk-has-notes").checked = false;
+    const hideReviewsFilter = Boolean(state.viewingOther && state.profilePrefs && !state.profilePrefs.show_reviews);
+    $("#chk-has-review")?.closest("label")?.classList.toggle("hidden", hideReviewsFilter);
+    if (hideReviewsFilter && $("#chk-has-review")) $("#chk-has-review").checked = false;
     const sources = state.analytics?.colors?.by_source || {};
     for (const opt of $("#q-source").options) {
       opt.hidden = opt.value === "goodreads_gdpr" ? !hasDiary : !!opt.value && !sources[opt.value];
@@ -649,19 +685,30 @@
     renderReadingNowStrip();
     renderLibrary();
     if (state.activeView === "quotes") {
-      if (!state.hasQuotes) switchView("library");
+      if (!state.hasQuotes) switchView("library", { skipHash: true });
       else loadQuotes(true);
     }
-    if (state.activeView === "year") window.BookYear.render();
+    if (state.activeView === "year") {
+      if (!state.hasStats) switchView("library", { skipHash: true });
+      else window.BookYear.render();
+    }
     if (state.activeView === "discover") {
-      state.discoverVersion = state.libraryVersion;
-      window.MiLibrotecaFeatures?.renderDiscoverView();
-      window.BookDive?.refreshIfActive();
+      if (state.viewingOther) {
+        switchView("library", { skipHash: true });
+      } else {
+        state.discoverVersion = state.libraryVersion;
+        window.MiLibrotecaFeatures?.renderDiscoverView();
+        window.BookDive?.refreshIfActive();
+      }
     }
     if (state.activeView === "analytics") {
-      state.analyticsRendered = true;
-      state.lastAnalyticsCompact = window.innerWidth <= 640;
-      window.LibraryAnalytics?.render(state.books, state.analytics, openBookDetail);
+      if (!state.hasStats) {
+        switchView("library", { skipHash: true });
+      } else {
+        state.analyticsRendered = true;
+        state.lastAnalyticsCompact = window.innerWidth <= 640;
+        window.LibraryAnalytics?.render(state.books, state.analytics, openBookDetail);
+      }
     }
   }
 
@@ -807,9 +854,12 @@
       pages ? `${pages.toLocaleString("es-ES")} págs.` : "",
       avg ? `${avg.toLocaleString("es-ES", { maximumFractionDigits: 2 })} ★` : "",
     ].filter(Boolean);
+    const libraryTitle = state.viewingOther && state.libraryOwner
+      ? `Biblioteca de ${esc(state.libraryOwner.display_name || state.libraryOwner.username)}`
+      : (state.auth.user ? "Mi biblioteca" : "Biblioteca");
     $("#library-kpis").innerHTML = `
       <div>
-        <h1>${state.auth.user ? "Mi biblioteca" : "Biblioteca"}</h1>
+        <h1>${libraryTitle}</h1>
         <div class="library-figures">${facts.map(t => `<span>${t}</span>`).join("")}</div>
       </div>
       ${goal || canWrite() ? `
@@ -1437,11 +1487,11 @@
       </section>
 
       <!-- ==================== ZONA 2: MI LECTURA ==================== -->
-      <section class="detail-zone zone-personal" aria-label="Mi lectura">
+      <section class="detail-zone zone-personal" aria-label="${state.viewingOther && state.libraryOwner ? `Lectura de ${esc(state.libraryOwner.display_name || state.libraryOwner.username)}` : "Mi lectura"}">
         <div class="detail-zone-head is-personal">
           <div class="detail-zone-title-wrap">
             <span class="zone-dot" aria-hidden="true"></span>
-            <span class="detail-zone-title">Mi lectura</span>
+            <span class="detail-zone-title">${state.viewingOther && state.libraryOwner ? `Lectura de ${esc(state.libraryOwner.display_name || state.libraryOwner.username)}` : "Mi lectura"}</span>
 
           </div>
           <div class="row-actions">
@@ -1454,7 +1504,7 @@
         <div class="detail-section section-personal-summary">
           <div class="detail-metrics personal-metrics">
             ${b.decimal_rating || b.my_rating ? `<div class="metric-box">
-              <div class="m-lbl">Mi nota</div>
+              <div class="m-lbl">${state.viewingOther ? "Nota" : "Mi nota"}</div>
               <div class="m-val-row">
                 <span class="m-val is-accent">${formatRating(b)}</span>
                 ${deltaStr ? `<span class="m-delta" title="Diferencia respecto a la media externa">Δ ${deltaStr}</span>` : ""}
@@ -1691,7 +1741,9 @@
                     ${c ? `<span class="dot dot-${c}"></span>${colorLabel(c)}` : "Todos"}
                   </button>`).join("")}
               </div>
-              <label class="toggle-chip"><input type="checkbox" id="detail-only-notes" ${state.detailOnlyNotes ? "checked" : ""} /> <span>Solo apuntes</span></label>
+              ${!(state.viewingOther && state.profilePrefs && !state.profilePrefs.show_notes)
+                ? `<label class="toggle-chip"><input type="checkbox" id="detail-only-notes" ${state.detailOnlyNotes ? "checked" : ""} /> <span>Solo apuntes</span></label>`
+                : ""}
             </div>` : ""}
 
           <div id="detail-hl-list" class="stack-md mt-12">
@@ -2418,6 +2470,8 @@
   function switchView(viewName, { skipHash = false, scrollTarget = null, instantScroll = false, skipQuotesLoad = false } = {}) {
     closeMobileMenu();
     if (viewName === "quotes" && !state.hasQuotes) viewName = "library";
+    if (viewName === "discover" && state.viewingOther) viewName = "library";
+    if ((viewName === "analytics" || viewName === "year") && !state.hasStats) viewName = "library";
     const prevView = state.activeView;
     if (prevView === "analytics" && viewName !== "analytics" && state.analyticsRenderTimer) {
       clearTimeout(state.analyticsRenderTimer);

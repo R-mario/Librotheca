@@ -12,8 +12,34 @@ from typing import Dict, List, Optional, Tuple
 from auth import hash_password, verify_password
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,30}[a-z0-9]$")
-MIN_PASSWORD_LEN = 10
+MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 256
+
+DEFAULT_PUBLIC_PREFS = {
+    "show_reviews": True,
+    "show_highlights": True,
+    "show_notes": False,
+    "show_diary": False,
+    "show_stats": True,
+}
+
+
+def normalize_public_prefs(raw) -> Dict[str, bool]:
+    prefs = dict(DEFAULT_PUBLIC_PREFS)
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if raw:
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                raw = None
+        else:
+            raw = None
+    if isinstance(raw, dict):
+        for k in DEFAULT_PUBLIC_PREFS:
+            if k in raw:
+                prefs[k] = bool(raw[k])
+    return prefs
 
 LIBRARY_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS books (
@@ -205,6 +231,7 @@ def get_library_stats(db_path: str) -> Dict[str, int]:
 def _row_to_user(row, include_secret: bool = False) -> Optional[Dict]:
     if row is None:
         return None
+    raw_prefs = row["public_prefs"] if "public_prefs" in row.keys() else ""
     d = {
         "id": row["id"],
         "username": row["username"],
@@ -213,6 +240,7 @@ def _row_to_user(row, include_secret: bool = False) -> Optional[Dict]:
         "is_active": bool(row["is_active"]),
         "is_primary": bool(row["is_primary"]),
         "library_public": bool(row["library_public"]),
+        "public_prefs": normalize_public_prefs(raw_prefs),
         "token_version": int(row["token_version"] or 1),
         "created_at": row["created_at"] or "",
         "last_login_at": row["last_login_at"] or "",
@@ -301,7 +329,7 @@ class UserStore:
                 is not None
             )
             pub_rows = conn.execute("""
-                SELECT id, username, display_name, is_primary FROM users
+                SELECT id, username, display_name, is_primary, public_prefs FROM users
                 WHERE is_active = 1 AND library_public = 1
                 ORDER BY is_primary DESC, display_name COLLATE NOCASE ASC
             """).fetchall()
@@ -311,6 +339,7 @@ class UserStore:
                     "username": r["username"],
                     "display_name": r["display_name"] or r["username"],
                     "is_primary": bool(r["is_primary"]),
+                    "public_prefs": normalize_public_prefs(r["public_prefs"]),
                 }
                 for r in pub_rows
             ]
@@ -354,6 +383,7 @@ class UserStore:
                             is_active INTEGER NOT NULL DEFAULT 1,
                             is_primary INTEGER NOT NULL DEFAULT 0,
                             library_public INTEGER NOT NULL DEFAULT 0,
+                            public_prefs TEXT NOT NULL DEFAULT '',
                             token_version INTEGER NOT NULL DEFAULT 1,
                             created_at TEXT NOT NULL,
                             last_login_at TEXT DEFAULT ''
@@ -391,6 +421,9 @@ class UserStore:
                         CREATE INDEX IF NOT EXISTS idx_redemptions_code ON invitation_redemptions(code);
                         CREATE INDEX IF NOT EXISTS idx_revoked_expires ON revoked_sessions(expires_at);
                     """)
+                    cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+                    if "public_prefs" not in cols:
+                        conn.execute("ALTER TABLE users ADD COLUMN public_prefs TEXT NOT NULL DEFAULT ''")
                     conn.commit()
                     self._initialized = True
         return conn
@@ -669,6 +702,7 @@ class UserStore:
         role=None,
         is_active=None,
         library_public=None,
+        public_prefs=None,
         password=None,
     ) -> Tuple[Optional[Dict], Optional[str]]:
         conn = self._connect(create_if_missing=False)
@@ -736,6 +770,15 @@ class UserStore:
                 sets.append("library_public = ?")
                 params.append(1 if bool(library_public) else 0)
 
+            if public_prefs is not None:
+                merged = dict(cur.get("public_prefs") or DEFAULT_PUBLIC_PREFS)
+                if isinstance(public_prefs, dict):
+                    for k in DEFAULT_PUBLIC_PREFS:
+                        if k in public_prefs:
+                            merged[k] = bool(public_prefs[k])
+                sets.append("public_prefs = ?")
+                params.append(json.dumps(normalize_public_prefs(merged), ensure_ascii=False))
+
             if password is not None:
                 perr = validate_password(password)
                 if perr:
@@ -755,6 +798,8 @@ class UserStore:
             params.append(user_id)
             conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", params)
             conn.commit()
+            with self._lock:
+                self._summary_cache = {"sig": None, "data": None}
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return _row_to_user(updated), None
         finally:

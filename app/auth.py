@@ -285,6 +285,7 @@ class AuthManager:
                 "role": session_user["role"],
                 "is_primary": bool(session_user["is_primary"]),
                 "library_public": bool(session_user["library_public"]),
+                "public_prefs": dict(session_user.get("public_prefs") or {}),
             }
 
         return {
