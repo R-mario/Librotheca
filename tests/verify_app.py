@@ -92,7 +92,7 @@ def check_api_endpoints():
         with opener.open(base + "/") as r:
             assert r.status == 200
             html = r.read().decode("utf-8")
-            assert "Librotheca" in html
+            assert "Nivola" in html
 
         # GET /api/library
         lib = json.loads(opener.open(base + "/api/library").read().decode("utf-8"))

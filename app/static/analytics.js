@@ -41,29 +41,29 @@ window.LibraryAnalytics = (function () {
 
     return {
       isLight,
-      text: v("--text", isLight ? "#1a2120" : "#efece6"),
-      textSec: v("--text-secondary", isLight ? "#4c534f" : "#b5b8b1"),
-      muted: v("--text-muted", isLight ? "#5e6560" : "#8a9089"),
-      mutedSoft: isLight ? "rgba(94, 101, 96, 0.32)" : "rgba(138, 144, 137, 0.34)",
-      grid: v("--border", isLight ? "rgba(26,33,32,0.095)" : "rgba(239,236,230,0.085)"),
-      primary: v("--accent", isLight ? "#a64626" : "#d47b5a"),
-      primarySoft: isLight ? "rgba(166, 70, 38, 0.14)" : "rgba(212, 123, 90, 0.18)",
-      secondary: v("--series-2", isLight ? "#687370" : "#7e8a87"),
-      secondarySoft: isLight ? "rgba(104, 115, 112, 0.36)" : "rgba(126, 138, 135, 0.38)",
-      positive: v("--positive", isLight ? "#287050" : "#62ab84"),
-      negative: v("--negative", isLight ? "#b33b3b" : "#d8706c"),
-      indigo: v("--series-3", isLight ? "#8a7c66" : "#9b8d79"),
-      neutralMid: isLight ? "#9aa09a" : "#5a6360",
-      neutralSoft: isLight ? "#c6c2b8" : "#3a4240",
-      hlYellow: v("--hl-yellow", isLight ? "#b89335" : "#d6bd72"),
-      hlGreen: v("--hl-green", isLight ? "#4d8556" : "#7eb085"),
-      hlBlue: v("--hl-blue", isLight ? "#3e7d96" : "#75a6ba"),
-      hlRed: v("--hl-red", isLight ? "#b85c52" : "#cf827a"),
-      bgTooltip: v("--bg-card", isLight ? "#f7f5f0" : "#212725"),
-      borderTooltip: v("--border-strong", isLight ? "rgba(26,33,32,0.20)" : "rgba(239,236,230,0.18)"),
+      text: v("--text", isLight ? "#121418" : "#eef0f4"),
+      textSec: v("--text-secondary", isLight ? "#4b5260" : "#a7aebc"),
+      muted: v("--text-muted", isLight ? "#656d7d" : "#788090"),
+      mutedSoft: isLight ? "rgba(101, 109, 125, 0.32)" : "rgba(120, 128, 144, 0.34)",
+      grid: v("--border", isLight ? "rgba(18, 20, 24,0.095)" : "rgba(238, 240, 244,0.085)"),
+      primary: v("--accent", isLight ? "#117885" : "#26a6b5"),
+      primarySoft: isLight ? "rgba(17, 120, 133, 0.14)" : "rgba(38, 166, 181, 0.18)",
+      secondary: v("--series-2", isLight ? "#6b7383" : "#7d8696"),
+      secondarySoft: isLight ? "rgba(107, 115, 131, 0.36)" : "rgba(125, 134, 150, 0.38)",
+      positive: v("--positive", isLight ? "#1c7d52" : "#3eb87f"),
+      negative: v("--negative", isLight ? "#b82e2e" : "#e05252"),
+      indigo: v("--series-3", isLight ? "#4f7f88" : "#5f8d96"),
+      neutralMid: isLight ? "#a3a9b4" : "#4a515d",
+      neutralSoft: isLight ? "#cdd1d8" : "#2c313a",
+      hlYellow: v("--hl-yellow", isLight ? "#a86f12" : "#e0b25e"),
+      hlGreen: v("--hl-green", isLight ? "#6e5ba6" : "#a897d6"),
+      hlBlue: v("--hl-blue", isLight ? "#1f7f8a" : "#6cc3cc"),
+      hlRed: v("--hl-red", isLight ? "#b04d68" : "#db8fa2"),
+      bgTooltip: v("--bg-card", isLight ? "#ffffff" : "#181b20"),
+      borderTooltip: v("--border-strong", isLight ? "rgba(18, 20, 24,0.20)" : "rgba(238, 240, 244,0.18)"),
       heatRamp: isLight
-        ? ["#e9e5dd", "#dfc4b7", "#cd9782", "#b96d51", "#a64626"]
-        : ["#1e2322", "#3a2a24", "#663e30", "#9c5942", "#d47b5a"],
+        ? ["#eceef2", "#b5d0d7", "#7eb3bc", "#4896a0", "#117885"]
+        : ["#21252c", "#22454e", "#246670", "#258693", "#26a6b5"],
     };
   }
 
@@ -197,7 +197,7 @@ window.LibraryAnalytics = (function () {
       borderColor: T.borderTooltip,
       borderWidth: 1,
       textStyle: { color: T.text, fontSize: 12 },
-      extraCssText: T.isLight ? "box-shadow: 0 4px 14px rgba(26,33,32,0.08);" : "box-shadow: none;",
+      extraCssText: T.isLight ? "box-shadow: 0 4px 14px rgba(18, 20, 24,0.08);" : "box-shadow: none;",
     };
 
     if (window.MiLibrotecaFeatures) {
@@ -663,10 +663,10 @@ window.LibraryAnalytics = (function () {
     // 11. Colores y apuntes
     const colStats = analytics.colors || { counts: {}, notes: {} };
     const colOrder = [
-      { key: "yellow", label: "Amarillo", hex: T.hlYellow },
-      { key: "green", label: "Verde", hex: T.hlGreen },
-      { key: "blue", label: "Azul", hex: T.hlBlue },
-      { key: "red", label: "Rojo / Rosa", hex: T.hlRed },
+      { key: "yellow", label: "Ámbar", hex: T.hlYellow },
+      { key: "green", label: "Malva", hex: T.hlGreen },
+      { key: "blue", label: "Petróleo", hex: T.hlBlue },
+      { key: "red", label: "Rosa", hex: T.hlRed },
     ];
     mkChart("ch-colors", {
       type: "bar",

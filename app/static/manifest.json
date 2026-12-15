@@ -1,12 +1,12 @@
 {
-  "name": "Librotheca",
-  "short_name": "Librotheca",
-  "description": "Biblioteca personal de lecturas, citas y análisis visual",
+  "name": "Nivola",
+  "short_name": "Nivola",
+  "description": "Tu vida lectora: lecturas, citas y análisis visual",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#171b1a",
-  "theme_color": "#171b1a",
+  "background_color": "#121418",
+  "theme_color": "#121418",
   "lang": "es",
   "icons": [
     {

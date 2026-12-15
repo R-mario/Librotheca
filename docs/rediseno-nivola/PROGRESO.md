@@ -11,7 +11,7 @@
 ## Estado actual
 
 - **Fase activa:** Fase 0 — Identidad, Sistema de Tokens y Componentes Base
-- **Paso 0.1:** Diseño aprobado. Pendiente de aplicar a la interfaz cuando el usuario indique implementar o avanzar al siguiente diseño.
+- **Paso 0.1:** Aprobado y aplicado a la interfaz el 2026-12-15 (marca, fuentes, tokens de color y escala tipográfica).
 - **Próximo paso:** `0.2 — Controles, botones, sliders, inputs y popovers`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
@@ -93,3 +93,12 @@ Se eligió [**Bruma con cinta**](bruma-con-cinta.svg) en la segunda maqueta. Cad
 | Resaltadores petróleo, ámbar, malva y rosa | `#21525A` · `#554326` · `#3F3659` · `#56343E` | `#BFE7E8` · `#F8E3A9` · `#E2D6F6` · `#F7D3DB` |
 
 En texto pequeño, usar el tono secundario cuando el silenciado baje de 4,5:1. En los estados, acompañar el icono de color con texto principal.
+
+### 2026-12-15 · Paso 0.1 · Aplicado a la app
+
+- **Marca:** el símbolo vive una sola vez como `<symbol id="nivola-mark">` en `index.html` y se usa en la cabecera (28 px, 24 px en móvil) y en la pantalla de acceso (44 px), siempre en `--accent`. El nombre visible pasa a Nivola en el título, la cabecera, el acceso, el manifiesto, el icono de la app y la firma de las imágenes para compartir y de Wrapped (en MuseoModerno y en *sentence case*, ya no `LIBROTHECA` en mono). Los identificadores internos (`MiLibrotecaFeatures`, caché del service worker) no cambian.
+- **Fuentes:** MuseoModerno y Hanken Grotesk autoalojadas en `app/static/vendor/fonts/` (fontsource 5.3.1, OFL). Inter se retira.
+- **Tokens en `styles.css`:** nuevos `--bg-deep`, `--surface`, `--surface-raised`, `--on-accent`, `--warning`, `--btn-primary-relief`, `--font-display` y la escala `--type-page`, `--type-book`, `--type-section`, `--type-body`, `--type-ui`, `--type-quote` y `--type-meta` (con su versión móvil por debajo de 720 px). Los nombres antiguos quedan como alias (`--bg-card` → `--surface`, `--bg-elev` → `--surface-raised`) hasta que 0.2 y 0.3 migren los componentes.
+- **Valores derivados** (no estaban en la maqueta y siguen la misma rampa fría): hover un escalón por encima del elevado (`#2A2F37` Tinta · `#E3E6EB` Papel); series de gráficos `#7D8696`, `#5F8D96`, `#565E6C` (Tinta) y `#6B7383`, `#4F7F88`, `#8A919E` (Papel); mapa de calor de la superficie elevada al petróleo.
+- **Resaltadores:** los datos guardados no cambian. `blue` se ve como petróleo, `yellow` como ámbar, `green` como malva y `red` y `pink` como rosa, y la interfaz los llama Petróleo, Ámbar, Malva y Rosa. Cada color tiene el velo aprobado (`--hl-*-mark`, usado en subrayados y en el estudio de compartir) y un tono sólido derivado para puntos y gráficos: `#6CC3CC` · `#E0B25E` · `#A897D6` · `#DB8FA2` en Tinta y `#1F7F8A` · `#A86F12` · `#6E5BA6` · `#B04D68` en Papel.
+- **Tipografía aplicada:** todos los titulares que usaban Newsreader pasan a MuseoModerno (tracking negativo solo en titulares de página ≥ 40 px). Newsreader queda solo para citas, con interlineado 1,62 y `hanging-punctuation: first`; la cita del Anuario deja la cursiva. Las cifras en IBM Plex Mono llevan `tabular-nums slashed-zero`.

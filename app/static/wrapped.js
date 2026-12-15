@@ -7,11 +7,12 @@ window.BookWrapped = (() => {
   const VIDEO_END_HOLD = 180;
   const VIDEO_BITRATE = 5_000_000;
   const serif = '"Newsreader", Georgia, serif';
-  const sans = 'Inter, Arial, sans-serif';
+  const sans = '"Hanken Grotesk", Arial, sans-serif';
   const mono = '"IBM Plex Mono", monospace';
+  const display = '"MuseoModerno", "Hanken Grotesk", sans-serif';
   const palettes = {
-    ink: { bg: "#171b1a", text: "#efece6", sub: "#b5b8b1", accent: "#d47b5a", rule: "#454a47" },
-    paper: { bg: "#f1eee8", text: "#1a2120", sub: "#4c534f", accent: "#a64626", rule: "#c5c3ba" },
+    ink: { bg: "#121418", text: "#eef0f4", sub: "#a7aebc", accent: "#26a6b5", rule: "#3a3f48" },
+    paper: { bg: "#f4f5f7", text: "#121418", sub: "#4b5260", accent: "#117885", rule: "#c9cdd4" },
   };
   const VIDEO_FORMATS = [
     { mime: "video/mp4;codecs=avc1.42E01E", ext: "mp4", label: "MP4" },
@@ -121,7 +122,7 @@ window.BookWrapped = (() => {
     g.fillStyle = palette.bg;
     g.fillRect(0, 0, W, H);
     g.textBaseline = "middle";
-    text("Librotheca", 78, 162, 46, { align: "left", style: "500" });
+    text("Nivola", 78, 162, 46, { align: "left", style: "500", face: display });
     if (scene.type !== "poster") text(data.year, W - 78, 162, 36, { align: "right", face: mono });
     rule(218);
     rule(1698);
@@ -274,7 +275,7 @@ window.BookWrapped = (() => {
       const title = favorite.title.length > 94 ? favorite.title.slice(0, 90) + "…" : favorite.title;
       line += `. Entre mis favoritos, «${title}»`;
     }
-    return line + ". #Librotheca";
+    return line + ". #Nivola";
   }
 
   function loadArt(book, target) {
@@ -323,7 +324,7 @@ window.BookWrapped = (() => {
     $("#wrapped-alt").textContent = "";
     if (!modal.open) modal.showModal();
     const books = new Map([...data.picks.slice(0, 3), ...scenes.filter(s => s.book).map(s => s.book)].map(b => [b.id, b]));
-    const fonts = [`400 80px ${serif}`, `italic 400 64px ${serif}`, `400 40px ${sans}`, `400 34px ${mono}`];
+    const fonts = [`500 46px ${display}`, `400 80px ${serif}`, `italic 400 64px ${serif}`, `400 40px ${sans}`, `400 34px ${mono}`];
     await Promise.all([
       Promise.race([Promise.allSettled(fonts.map(f => document.fonts.load(f))), new Promise(r => setTimeout(r, 2000))]),
       ...Array.from(books.values(), b => loadArt(b, images)),
@@ -539,7 +540,7 @@ window.BookWrapped = (() => {
         notice.textContent = "No se pudo generar la imagen. Puedes compartir el texto en X.";
         return;
       }
-      imageFile = new File([blob], `Librotheca-${data.year}-${index + 1}.png`, { type: "image/png" });
+      imageFile = new File([blob], `Nivola-${data.year}-${index + 1}.png`, { type: "image/png" });
       file = imageFile;
       $("#wrapped-download").disabled = $("#wrapped-instagram").disabled = false;
       notice.textContent = readyMessage();
@@ -657,7 +658,7 @@ window.BookWrapped = (() => {
       }
       if (videoUrl) URL.revokeObjectURL(videoUrl);
       videoExt = ext;
-      videoFile = new File([blob], `Librotheca-${data.year}-wrapped.${ext}`, { type: cleanMime });
+      videoFile = new File([blob], `Nivola-${data.year}-wrapped.${ext}`, { type: cleanMime });
       videoUrl = URL.createObjectURL(videoFile);
       if (videoEl) {
         videoEl.src = videoUrl;

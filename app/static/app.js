@@ -105,7 +105,7 @@
   function syncThemeColorMeta(theme) {
     const meta = $("#meta-theme-color");
     if (!meta) return;
-    meta.setAttribute("content", (theme === "paper" || theme === "light") ? "#f1eee8" : "#171b1a");
+    meta.setAttribute("content", (theme === "paper" || theme === "light") ? "#f4f5f7" : "#121418");
   }
 
   function buildCoverSrc(coverPath, bookId, remote) {
@@ -539,7 +539,7 @@
   }
 
   function colorLabel(c) {
-    return { yellow: "Amarillo", green: "Verde", blue: "Azul", red: "Rojo", pink: "Rosa", none: "Sin color" }[c] || "Amarillo";
+    return { yellow: "Ámbar", green: "Malva", blue: "Petróleo", red: "Rosa", pink: "Rosa", none: "Sin color" }[c] || "Ámbar";
   }
 
   function hlColorClass(c) {
@@ -1890,10 +1890,10 @@
               <input type="number" name="page_number" placeholder="Página (ej. 142)" />
               <input type="text" name="chapter" placeholder="Capítulo (opcional)" />
               <select name="color">
-                <option value="yellow">Amarillo</option>
-                <option value="green">Verde</option>
-                <option value="blue">Azul</option>
-                <option value="red">Rojo</option>
+                <option value="yellow">Ámbar</option>
+                <option value="green">Malva</option>
+                <option value="blue">Petróleo</option>
+                <option value="red">Rosa</option>
               </select>
             </div>
             <div class="row-actions">
@@ -2489,7 +2489,7 @@
               <input type="number" name="page_number" value="${h.page_number || ""}" placeholder="Página" />
               <input type="text" name="chapter" value="${esc(h.chapter || "")}" placeholder="Capítulo" />
               <select name="color">
-                ${[["yellow", "Amarillo"], ["green", "Verde"], ["blue", "Azul"], ["red", "Rojo"]].map(([c, lbl]) => `<option value="${c}" ${h.color === c ? "selected" : ""}>${lbl}</option>`).join("")}
+                ${[["yellow", "Ámbar"], ["green", "Malva"], ["blue", "Petróleo"], ["red", "Rosa"]].map(([c, lbl]) => `<option value="${c}" ${h.color === c ? "selected" : ""}>${lbl}</option>`).join("")}
               </select>
             </div>
             <div class="row-actions-end">

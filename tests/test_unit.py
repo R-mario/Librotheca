@@ -317,7 +317,7 @@ class TestNewApiEndpoints(unittest.TestCase):
     def test_pwa_and_offline_vendor_assets(self):
         st, _, raw = self._req("GET", "/manifest.json")
         self.assertEqual(st, 200)
-        self.assertEqual(json.loads(raw)["name"], "Librotheca")
+        self.assertEqual(json.loads(raw)["name"], "Nivola")
 
         st, hdrs, _ = self._req("GET", "/sw.js")
         self.assertEqual(st, 200)

@@ -68,19 +68,19 @@ window.BookDive = (function () {
     const v = (name, fb) => (css.getPropertyValue(name) || "").trim() || fb;
     return {
       isPaper,
-      bg: v("--bg", isPaper ? "#f1eee8" : "#171b1a"),
-      bgCard: v("--bg-card", isPaper ? "#f7f5f0" : "#212725"),
-      bgElev: v("--bg-elev", isPaper ? "#e9e5dd" : "#1e2322"),
-      text: v("--text", isPaper ? "#1a2120" : "#efece6"),
-      textSec: v("--text-secondary", isPaper ? "#4c534f" : "#b5b8b1"),
-      muted: v("--text-muted", isPaper ? "#5e6560" : "#8a9089"),
-      border: v("--border", isPaper ? "rgba(26,33,32,0.095)" : "rgba(239,236,230,0.085)"),
-      borderStrong: v("--border-strong", isPaper ? "rgba(26,33,32,0.20)" : "rgba(239,236,230,0.18)"),
-      accent: v("--accent", isPaper ? "#a64626" : "#d47b5a"),
-      positive: v("--positive", isPaper ? "#287050" : "#62ab84"),
-      negative: v("--negative", isPaper ? "#b33b3b" : "#d8706c"),
-      series2: v("--series-2", isPaper ? "#687370" : "#7e8a87"),
-      series3: v("--series-3", isPaper ? "#8a7c66" : "#9b8d79"),
+      bg: v("--bg", isPaper ? "#f4f5f7" : "#121418"),
+      bgCard: v("--bg-card", isPaper ? "#ffffff" : "#181b20"),
+      bgElev: v("--bg-elev", isPaper ? "#eceef2" : "#21252c"),
+      text: v("--text", isPaper ? "#121418" : "#eef0f4"),
+      textSec: v("--text-secondary", isPaper ? "#4b5260" : "#a7aebc"),
+      muted: v("--text-muted", isPaper ? "#656d7d" : "#788090"),
+      border: v("--border", isPaper ? "rgba(18, 20, 24,0.095)" : "rgba(238, 240, 244,0.085)"),
+      borderStrong: v("--border-strong", isPaper ? "rgba(18, 20, 24,0.20)" : "rgba(238, 240, 244,0.18)"),
+      accent: v("--accent", isPaper ? "#117885" : "#26a6b5"),
+      positive: v("--positive", isPaper ? "#1c7d52" : "#3eb87f"),
+      negative: v("--negative", isPaper ? "#b82e2e" : "#e05252"),
+      series2: v("--series-2", isPaper ? "#6b7383" : "#7d8696"),
+      series3: v("--series-3", isPaper ? "#4f7f88" : "#5f8d96"),
     };
   }
 
@@ -911,7 +911,7 @@ window.BookDive = (function () {
           color: isFocal ? t.text : t.textSec,
           fontSize: isFocal ? 12 : 10.5,
           fontWeight: isFocal ? 600 : 400,
-          fontFamily: "Inter, sans-serif",
+          fontFamily: "'Hanken Grotesk', sans-serif",
         },
       };
     });
@@ -935,7 +935,7 @@ window.BookDive = (function () {
         backgroundColor: t.bgCard,
         borderColor: t.borderStrong,
         borderWidth: 1,
-        textStyle: { color: t.text, fontSize: 12, fontFamily: "Inter, sans-serif" },
+        textStyle: { color: t.text, fontSize: 12, fontFamily: "'Hanken Grotesk', sans-serif" },
         formatter: p => {
           if (p.dataType === "edge") {
             return `Similitud: <b>${Math.round(((p.data.similarity + 0.35) / 1.35) * 100)}%</b>`;
@@ -1101,8 +1101,8 @@ window.BookDive = (function () {
         show: false,
         inRange: {
           color: t.isPaper
-            ? ["#3e6b89", "#e9e5dd", "#a64626"]
-            : ["#4f81a4", "#212725", "#d47b5a"],
+            ? ["#3e6b89", "#eceef2", "#117885"]
+            : ["#4f81a4", "#181b20", "#26a6b5"],
         },
       },
       series: [{

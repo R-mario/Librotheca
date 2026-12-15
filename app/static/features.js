@@ -63,16 +63,16 @@ window.MiLibrotecaFeatures = (function () {
     const v = (name, fallback) => (css.getPropertyValue(name) || "").trim() || fallback;
     return {
       isPaper,
-      text: v("--text", isPaper ? "#1a2120" : "#efece6"),
-      textSec: v("--text-secondary", isPaper ? "#4c534f" : "#b5b8b1"),
-      muted: v("--text-muted", isPaper ? "#5e6560" : "#8a9089"),
-      grid: v("--border", isPaper ? "rgba(26,33,32,0.095)" : "rgba(239,236,230,0.085)"),
-      primary: v("--accent", isPaper ? "#a64626" : "#d47b5a"),
-      secondary: v("--series-2", isPaper ? "#687370" : "#7e8a87"),
-      tertiary: v("--series-3", isPaper ? "#8a7c66" : "#9b8d79"),
-      positive: v("--positive", isPaper ? "#287050" : "#62ab84"),
-      bgTooltip: v("--bg-card", isPaper ? "#f7f5f0" : "#212725"),
-      borderTooltip: v("--border-strong", isPaper ? "rgba(26,33,32,0.20)" : "rgba(239,236,230,0.18)"),
+      text: v("--text", isPaper ? "#121418" : "#eef0f4"),
+      textSec: v("--text-secondary", isPaper ? "#4b5260" : "#a7aebc"),
+      muted: v("--text-muted", isPaper ? "#656d7d" : "#788090"),
+      grid: v("--border", isPaper ? "rgba(18, 20, 24,0.095)" : "rgba(238, 240, 244,0.085)"),
+      primary: v("--accent", isPaper ? "#117885" : "#26a6b5"),
+      secondary: v("--series-2", isPaper ? "#6b7383" : "#7d8696"),
+      tertiary: v("--series-3", isPaper ? "#4f7f88" : "#5f8d96"),
+      positive: v("--positive", isPaper ? "#1c7d52" : "#3eb87f"),
+      bgTooltip: v("--bg-card", isPaper ? "#ffffff" : "#181b20"),
+      borderTooltip: v("--border-strong", isPaper ? "rgba(18, 20, 24,0.20)" : "rgba(238, 240, 244,0.18)"),
     };
   }
 
@@ -629,48 +629,48 @@ window.MiLibrotecaFeatures = (function () {
 
   const SHARE_PALETTES = {
     ink: {
-      canvas: "#171b1a",
-      card: "#212725",
-      elev: "#1b201f",
-      pageBg: "#1c2120",
-      border: "rgba(239, 236, 230, 0.10)",
-      borderStrong: "rgba(239, 236, 230, 0.18)",
-      text: "#efece6",
-      textSec: "#b5b8b1",
-      muted: "#8a9089",
-      fadedRgb: "239, 236, 230",
-      accent: "#d47b5a",
+      canvas: "#121418",
+      card: "#181b20",
+      elev: "#1d2026",
+      pageBg: "#1b1e24",
+      border: "rgba(238, 240, 244, 0.10)",
+      borderStrong: "rgba(238, 240, 244, 0.18)",
+      text: "#eef0f4",
+      textSec: "#a7aebc",
+      muted: "#788090",
+      fadedRgb: "238, 240, 244",
+      accent: "#26a6b5",
       swatches: {
-        accent: { solid: "#d47b5a", mark: "rgba(212, 123, 90, 0.27)", tint: "rgba(212, 123, 90, 0.085)", borderTint: "rgba(212, 123, 90, 0.28)" },
-        yellow: { solid: "#d6bd72", mark: "rgba(214, 189, 114, 0.24)", tint: "rgba(214, 189, 114, 0.08)", borderTint: "rgba(214, 189, 114, 0.26)" },
-        green:  { solid: "#7eb085", mark: "rgba(126, 176, 133, 0.23)", tint: "rgba(126, 176, 133, 0.08)", borderTint: "rgba(126, 176, 133, 0.26)" },
-        blue:   { solid: "#75a6ba", mark: "rgba(117, 166, 186, 0.24)", tint: "rgba(117, 166, 186, 0.08)", borderTint: "rgba(117, 166, 186, 0.26)" },
-        red:    { solid: "#cf827a", mark: "rgba(207, 130, 122, 0.24)", tint: "rgba(207, 130, 122, 0.08)", borderTint: "rgba(207, 130, 122, 0.26)" },
+        accent: { solid: "#26a6b5", mark: "rgba(38, 166, 181, 0.27)", tint: "rgba(38, 166, 181, 0.085)", borderTint: "rgba(38, 166, 181, 0.28)" },
+        yellow: { solid: "#e0b25e", mark: "#554326", tint: "rgba(224, 178, 94, 0.08)", borderTint: "rgba(224, 178, 94, 0.26)" },
+        green:  { solid: "#a897d6", mark: "#3f3659", tint: "rgba(168, 151, 214, 0.08)", borderTint: "rgba(168, 151, 214, 0.26)" },
+        blue:   { solid: "#6cc3cc", mark: "#21525a", tint: "rgba(108, 195, 204, 0.08)", borderTint: "rgba(108, 195, 204, 0.26)" },
+        red:    { solid: "#db8fa2", mark: "#56343e", tint: "rgba(219, 143, 162, 0.08)", borderTint: "rgba(219, 143, 162, 0.26)" },
       },
-      starEmpty: "rgba(239, 236, 230, 0.18)",
+      starEmpty: "rgba(238, 240, 244, 0.18)",
       shadow: "rgba(0, 0, 0, 0.36)",
     },
     paper: {
-      canvas: "#f1eee8",
-      card: "#f7f5f0",
-      elev: "#ebe7df",
-      pageBg: "#f8f6f0",
-      border: "rgba(26, 33, 32, 0.11)",
-      borderStrong: "rgba(26, 33, 32, 0.20)",
-      text: "#1a2120",
-      textSec: "#4c534f",
-      muted: "#646b66",
-      fadedRgb: "26, 33, 32",
-      accent: "#a64626",
+      canvas: "#f4f5f7",
+      card: "#ffffff",
+      elev: "#eceef2",
+      pageBg: "#fafbfc",
+      border: "rgba(18, 20, 24, 0.11)",
+      borderStrong: "rgba(18, 20, 24, 0.20)",
+      text: "#121418",
+      textSec: "#4b5260",
+      muted: "#656d7d",
+      fadedRgb: "18, 20, 24",
+      accent: "#117885",
       swatches: {
-        accent: { solid: "#a64626", mark: "rgba(196, 108, 72, 0.20)", tint: "rgba(166, 70, 38, 0.06)", borderTint: "rgba(166, 70, 38, 0.24)" },
-        yellow: { solid: "#b89335", mark: "rgba(222, 192, 92, 0.38)", tint: "rgba(184, 147, 53, 0.08)", borderTint: "rgba(184, 147, 53, 0.26)" },
-        green:  { solid: "#4d8556", mark: "rgba(120, 178, 128, 0.28)", tint: "rgba(77, 133, 86, 0.07)", borderTint: "rgba(77, 133, 86, 0.25)" },
-        blue:   { solid: "#3e7d96", mark: "rgba(114, 174, 198, 0.28)", tint: "rgba(62, 125, 150, 0.07)", borderTint: "rgba(62, 125, 150, 0.25)" },
-        red:    { solid: "#b85c52", mark: "rgba(210, 122, 114, 0.24)", tint: "rgba(184, 92, 82, 0.07)", borderTint: "rgba(184, 92, 82, 0.25)" },
+        accent: { solid: "#117885", mark: "rgba(17, 120, 133, 0.16)", tint: "rgba(17, 120, 133, 0.06)", borderTint: "rgba(17, 120, 133, 0.24)" },
+        yellow: { solid: "#a86f12", mark: "#f8e3a9", tint: "rgba(168, 111, 18, 0.07)", borderTint: "rgba(168, 111, 18, 0.25)" },
+        green:  { solid: "#6e5ba6", mark: "#e2d6f6", tint: "rgba(110, 91, 166, 0.07)", borderTint: "rgba(110, 91, 166, 0.25)" },
+        blue:   { solid: "#1f7f8a", mark: "#bfe7e8", tint: "rgba(31, 127, 138, 0.07)", borderTint: "rgba(31, 127, 138, 0.25)" },
+        red:    { solid: "#b04d68", mark: "#f7d3db", tint: "rgba(176, 77, 104, 0.07)", borderTint: "rgba(176, 77, 104, 0.25)" },
       },
-      starEmpty: "rgba(26, 33, 32, 0.16)",
-      shadow: "rgba(26, 33, 32, 0.12)",
+      starEmpty: "rgba(18, 20, 24, 0.16)",
+      shadow: "rgba(18, 20, 24, 0.12)",
     },
   };
 
@@ -939,12 +939,12 @@ window.MiLibrotecaFeatures = (function () {
 
     const titleSize = isLandscape ? 32 : (isStory ? 44 : 40);
     const titleLineH = Math.round(titleSize * 1.18);
-    const titleFont = `600 ${titleSize}px Inter, -apple-system, sans-serif`;
-    const titleLines = shareClampLines(c, shareWrapPlain(c, data.book_title || "Librotheca", titleFont, textMaxW), 2, titleFont, textMaxW);
+    const titleFont = `600 ${titleSize}px "Hanken Grotesk", -apple-system, sans-serif`;
+    const titleLines = shareClampLines(c, shareWrapPlain(c, data.book_title || "Nivola", titleFont, textMaxW), 2, titleFont, textMaxW);
 
     const authorSize = isLandscape ? 24 : (isStory ? 32 : 29);
     const authorLineH = Math.round(authorSize * 1.3);
-    const authorFont = `400 ${authorSize}px Inter, -apple-system, sans-serif`;
+    const authorFont = `400 ${authorSize}px "Hanken Grotesk", -apple-system, sans-serif`;
     const authorText = (data.book_author || "").trim();
 
     const metaBits = [];
@@ -1008,9 +1008,9 @@ window.MiLibrotecaFeatures = (function () {
       c.textAlign = "right";
       c.textBaseline = "middle";
       c.fillStyle = P.muted;
-      c.font = `500 ${isLandscape ? 17 : (isStory ? 20 : 19)}px "IBM Plex Mono", monospace`;
+      c.font = `500 ${isLandscape ? 20 : (isStory ? 24 : 22)}px "MuseoModerno", "Hanken Grotesk", sans-serif`;
       const brandY = baseY + Math.round((hasCover ? coverH : Math.max(totalTextH, 60)) / 2);
-      c.fillText("LIBROTHECA", right, brandY);
+      c.fillText("Nivola", right, brandY);
       c.restore();
     }
   }
@@ -1268,6 +1268,8 @@ window.MiLibrotecaFeatures = (function () {
             document.fonts.ready,
             document.fonts.load('400 38px "Caveat"').catch(() => {}),
             document.fonts.load('400 54px "Newsreader"').catch(() => {}),
+            document.fonts.load('500 22px "MuseoModerno"').catch(() => {}),
+            document.fonts.load('400 24px "Hanken Grotesk"').catch(() => {}),
           ]).catch(() => {});
         }
         await shareFontsPromise;
@@ -1422,8 +1424,8 @@ window.MiLibrotecaFeatures = (function () {
       const covW = Math.round(covH * 0.66);
       const tSize = isLandscape ? 32 : 40;
       const tFont = `400 ${tSize}px Newsreader, Georgia, serif`;
-      const tLines = shareClampLines(c, shareWrapPlain(c, data.book_title || "Librotheca", tFont, bodyW * 0.88), 3, tFont, bodyW * 0.88);
-      const aFont = `400 ${isLandscape ? 20 : 24}px Inter, -apple-system, sans-serif`;
+      const tLines = shareClampLines(c, shareWrapPlain(c, data.book_title || "Nivola", tFont, bodyW * 0.88), 3, tFont, bodyW * 0.88);
+      const aFont = `400 ${isLandscape ? 20 : 24}px "Hanken Grotesk", -apple-system, sans-serif`;
       const hasRating = shareState.includeRating && data.rating != null && Number(data.rating) > 0;
       const blockH = (hasCover ? covH + 34 : 0) + tLines.length * Math.round(tSize * 1.24) + (data.book_author ? 40 : 0) + (hasRating ? 44 : 0);
       let sy = innerT + Math.max(0, Math.round((availH - blockH) * 0.48));
@@ -1464,8 +1466,8 @@ window.MiLibrotecaFeatures = (function () {
         c.textAlign = "center";
         c.textBaseline = "bottom";
         c.fillStyle = P.muted;
-        c.font = `500 ${isLandscape ? 15.5 : 17}px "IBM Plex Mono", monospace`;
-        c.fillText("LIBROTHECA", cx, innerB);
+        c.font = `500 ${isLandscape ? 18 : 20}px "MuseoModerno", "Hanken Grotesk", sans-serif`;
+        c.fillText("Nivola", cx, innerB);
       }
       return;
     }
@@ -1526,7 +1528,7 @@ window.MiLibrotecaFeatures = (function () {
         });
       }
       if (hasReview) {
-        const rFont = `400 ${secSize}px Inter, -apple-system, sans-serif`;
+        const rFont = `400 ${secSize}px "Hanken Grotesk", -apple-system, sans-serif`;
         secSpecs.push({
           kind: "review",
           label: "MI RESEÑA",
@@ -2073,7 +2075,7 @@ window.MiLibrotecaFeatures = (function () {
       book_id: rawInfo.book_id || book?.id || "",
       quote: (rawInfo.quote || "").trim(),
       note: (rawInfo.note || "").trim(),
-      book_title: book?.title || rawInfo.book_title || "Librotheca",
+      book_title: book?.title || rawInfo.book_title || "Nivola",
       book_author: book?.author || rawInfo.book_author || "",
       page_number: rawInfo.page_number || null,
       chapter: (rawInfo.chapter || "").trim(),
@@ -2138,7 +2140,7 @@ window.MiLibrotecaFeatures = (function () {
       book_id: book.id || "",
       quote: (firstHl?.quote || "").trim(),
       note: (firstHl?.note || "").trim(),
-      book_title: book.title || "Librotheca",
+      book_title: book.title || "Nivola",
       book_author: book.author || "",
       page_number: firstHl?.page_number || null,
       chapter: (firstHl?.chapter || "").trim(),
@@ -2308,7 +2310,7 @@ window.MiLibrotecaFeatures = (function () {
     $("#btn-share-native")?.addEventListener("click", async () => {
       if (typeof navigator.share !== "function") return;
       const caption = buildShareCaption();
-      const title = shareState.data?.book_title || "Cita de Librotheca";
+      const title = shareState.data?.book_title || "Cita de Nivola";
       try {
         const blob = await shareCanvasToBlob();
         if (blob) {

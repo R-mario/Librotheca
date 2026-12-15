@@ -3,24 +3,45 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#171b1a" id="meta-theme-color" />
+  <meta name="theme-color" content="#121418" id="meta-theme-color" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="Librotheca" />
+  <meta name="apple-mobile-web-app-title" content="Nivola" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
-  <title>Librotheca — Biblioteca Personal</title>
+  <title>Nivola — Tu vida lectora</title>
+  <meta name="description" content="Nivola: registra tus lecturas, guarda tus citas y entiende tu vida lectora." />
+  <meta property="og:title" content="Nivola" />
+  <meta property="og:description" content="Registra tus lecturas, guarda tus citas y entiende tu vida lectora." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary" />
   <link rel="preload" href="/static/vendor/fonts/newsreader-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="/static/vendor/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/static/vendor/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/static/vendor/fonts/museomoderno-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body class="access-pending">
+  <!-- Símbolo Nivola · Bruma con cinta (docs/rediseno-nivola/bruma-con-cinta.svg) -->
+  <svg width="0" height="0" class="svg-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <path id="nivola-libro" fill-rule="evenodd"
+        d="M11 5 Q29 0 56 7 T105 4 L105 10 Q99 15 105 19 L105 25 Q84 34 56 28 T12 26 C-2 30 -3 9 11 5 Z
+           M15 11 C9 12 9 20 15 19 Q33 16 56 22 T96 21 Q94 17 96 14 Q78 19 56 13 T15 11Z"/>
+      <symbol id="nivola-mark" viewBox="0 -4 108 108">
+        <use href="#nivola-libro" transform="translate(7 0) scale(.94 1)"/>
+        <use href="#nivola-libro" transform="translate(0 31) scale(.94 1)"/>
+        <use href="#nivola-libro" transform="translate(6 62) scale(.94 1)"/>
+        <path d="M66 84 Q71 85 77 85 V103 L71.5 98 L66 102Z"/>
+      </symbol>
+    </defs>
+  </svg>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand" id="brand-home" role="button" tabindex="0">
-        <div class="brand-title">Librotheca</div>
+      <div class="brand" id="brand-home" role="button" tabindex="0" aria-label="Nivola, ir al inicio">
+        <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#nivola-mark"/></svg>
+        <div class="brand-title">Nivola</div>
         <div class="brand-sub" id="brand-sub">Cargando biblioteca…</div>
       </div>
 
@@ -702,10 +723,10 @@
         <div class="filter-row">
           <div class="color-pills" id="q-color-pills">
             <button type="button" class="color-pill active" data-color="">Todos</button>
-            <button type="button" class="color-pill" data-color="yellow"><span class="dot dot-yellow"></span>Amarillo</button>
-            <button type="button" class="color-pill" data-color="green"><span class="dot dot-green"></span>Verde</button>
-            <button type="button" class="color-pill" data-color="blue"><span class="dot dot-blue"></span>Azul</button>
-            <button type="button" class="color-pill" data-color="red"><span class="dot dot-red"></span>Rojo</button>
+            <button type="button" class="color-pill" data-color="yellow"><span class="dot dot-yellow"></span>Ámbar</button>
+            <button type="button" class="color-pill" data-color="green"><span class="dot dot-green"></span>Malva</button>
+            <button type="button" class="color-pill" data-color="blue"><span class="dot dot-blue"></span>Petróleo</button>
+            <button type="button" class="color-pill" data-color="red"><span class="dot dot-red"></span>Rosa</button>
           </div>
 
           <select id="q-source" aria-label="Fuente">
@@ -1294,11 +1315,8 @@
   <section id="auth-gate" class="auth-gate" aria-labelledby="access-heading">
     <div class="access-page">
       <div class="access-brand">
-        <svg width="48" height="43" viewBox="0 0 48 43" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
-          <path d="M24 37C18 33 11 32 3 33V7c8-1 15 0 21 4 6-4 13-5 21-4v26c-8-1-15 0-21 4ZM24 11v26M7 3c7 0 12 1 17 4 5-3 10-4 17-4"/>
-          <path d="M32 9v17l3-3 3 2V8" fill="var(--accent)" stroke="var(--accent)"/>
-        </svg>
-        <span>Librotheca</span>
+        <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#nivola-mark"/></svg>
+        <span>Nivola</span>
       </div>
       <div class="auth-gate-card">
         <h1 id="access-heading">Abriendo la biblioteca…</h1>
@@ -1580,11 +1598,11 @@
             <div class="share-group">
               <span class="share-group-label">Acento</span>
               <div class="share-swatches" id="share-accent-swatches" role="group" aria-label="Color del subrayado">
-                <button type="button" class="share-swatch" data-color="accent" title="Terracota" aria-label="Terracota" aria-pressed="false"><span class="dot dot-accent"></span></button>
-                <button type="button" class="share-swatch" data-color="yellow" title="Amarillo" aria-label="Amarillo" aria-pressed="false"><span class="dot dot-yellow"></span></button>
-                <button type="button" class="share-swatch" data-color="green" title="Verde" aria-label="Verde" aria-pressed="false"><span class="dot dot-green"></span></button>
-                <button type="button" class="share-swatch" data-color="blue" title="Azul" aria-label="Azul" aria-pressed="false"><span class="dot dot-blue"></span></button>
-                <button type="button" class="share-swatch" data-color="red" title="Rojo" aria-label="Rojo" aria-pressed="false"><span class="dot dot-red"></span></button>
+                <button type="button" class="share-swatch" data-color="accent" title="Acento" aria-label="Acento" aria-pressed="false"><span class="dot dot-accent"></span></button>
+                <button type="button" class="share-swatch" data-color="yellow" title="Ámbar" aria-label="Ámbar" aria-pressed="false"><span class="dot dot-yellow"></span></button>
+                <button type="button" class="share-swatch" data-color="green" title="Malva" aria-label="Malva" aria-pressed="false"><span class="dot dot-green"></span></button>
+                <button type="button" class="share-swatch" data-color="blue" title="Petróleo" aria-label="Petróleo" aria-pressed="false"><span class="dot dot-blue"></span></button>
+                <button type="button" class="share-swatch" data-color="red" title="Rosa" aria-label="Rosa" aria-pressed="false"><span class="dot dot-red"></span></button>
               </div>
             </div>
           </div>
@@ -1632,7 +1650,7 @@
               </label>
               <label class="share-check">
                 <input type="checkbox" id="share-opt-brand" checked />
-                <span>Firma «Librotheca»</span>
+                <span>Firma «Nivola»</span>
               </label>
             </div>
 
@@ -1788,11 +1806,11 @@
   </dialog>
 
   <script src="/static/users.js"></script>
-  <script src="/static/features.js?v=10"></script>
-  <script src="/static/bookdive.js?v=1"></script>
-  <script src="/static/analytics.js?v=4"></script>
-  <script src="/static/wrapped.js"></script>
+  <script src="/static/features.js?v=11"></script>
+  <script src="/static/bookdive.js?v=2"></script>
+  <script src="/static/analytics.js?v=5"></script>
+  <script src="/static/wrapped.js?v=2"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
