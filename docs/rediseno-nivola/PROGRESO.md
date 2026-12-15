@@ -12,7 +12,8 @@
 
 - **Fase activa:** Fase 0 — Identidad, Sistema de Tokens y Componentes Base
 - **Paso 0.1:** Aprobado y aplicado a la interfaz el 2026-12-15 (marca, fuentes, tokens de color y escala tipográfica).
-- **Próximo paso:** `0.2 — Controles, botones, sliders, inputs y popovers`
+- **Paso 0.2:** Aprobado y aplicado el 2026-12-15 (botones, campos, casillas, chips, segmentados, slider de progreso, nota con medias estrellas y sombras de popover).
+- **Próximo paso:** `0.3 — Tarjetas uniformes, cita editorial y tabla índice`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
 ---
@@ -40,7 +41,7 @@
 
 ### Fase 0 — Identidad, Sistema de Tokens y Componentes Base
 - [x] **0.1** Identidad Nivola, Paleta Niebla & Azul Petróleo y Escala Tipográfica
-- [ ] **0.2** Controles, Botones, Sliders, Inputs y Popovers
+- [x] **0.2** Controles, Botones, Sliders, Inputs y Popovers
 - [ ] **0.3** Tarjetas Uniformes, Cita Editorial y Tabla Índice
 
 ### Fase 1 — Navegación (Shell), Búsqueda Global y Nuevo `Inicio`
@@ -102,3 +103,32 @@ En texto pequeño, usar el tono secundario cuando el silenciado baje de 4,5:1. E
 - **Valores derivados** (no estaban en la maqueta y siguen la misma rampa fría): hover un escalón por encima del elevado (`#2A2F37` Tinta · `#E3E6EB` Papel); series de gráficos `#7D8696`, `#5F8D96`, `#565E6C` (Tinta) y `#6B7383`, `#4F7F88`, `#8A919E` (Papel); mapa de calor de la superficie elevada al petróleo.
 - **Resaltadores:** los datos guardados no cambian. `blue` se ve como petróleo, `yellow` como ámbar, `green` como malva y `red` y `pink` como rosa, y la interfaz los llama Petróleo, Ámbar, Malva y Rosa. Cada color tiene el velo aprobado (`--hl-*-mark`, usado en subrayados y en el estudio de compartir) y un tono sólido derivado para puntos y gráficos: `#6CC3CC` · `#E0B25E` · `#A897D6` · `#DB8FA2` en Tinta y `#1F7F8A` · `#A86F12` · `#6E5BA6` · `#B04D68` en Papel.
 - **Tipografía aplicada:** todos los titulares que usaban Newsreader pasan a MuseoModerno (tracking negativo solo en titulares de página ≥ 40 px). Newsreader queda solo para citas, con interlineado 1,62 y `hanging-punctuation: first`; la cita del Anuario deja la cursiva. Las cifras en IBM Plex Mono llevan `tabular-nums slashed-zero`.
+
+### 2026-12-15 · Paso 0.2 · Controles aprobados y aplicados
+
+Se aprobó la maqueta con las cuatro recomendaciones:
+
+| Detalle abierto | Variante elegida |
+| --- | --- |
+| Botón principal de cada vista | **Petróleo**, uno por vista (`.btn-primary`). El neutro de alto contraste pasa a `.btn-contrast`. |
+| Tirador del slider de progreso | **Cinta**: marcapáginas petróleo de 14 × 30 px con borde del color de la superficie. |
+| Botón ghost | **Sin borde**. En hover toma la superficie elevada. |
+| Destructivo | **Velo** (`.btn-danger`) en general y **sólido** (`.btn-danger-solid`) solo en diálogos de confirmación. |
+
+| Pieza | Especificación |
+| --- | --- |
+| Botones | Alturas de 32 (`.btn-sm`, 13 px), 36 (14 px) y 44 px (`.btn-lg`, 15 px), radio de 8 px. Pulsado a `scale(0.98)`, deshabilitado al 42 % de opacidad, foco con anillo petróleo de 2 px separado 2 px. Icono solo: cuadrado a la altura del tamaño. En móvil (≤ 768 px), los botones no compactos fuera de la cabecera miden 44 px. |
+| Relieves | Petróleo y rojo sólido: `inset 0 1px 0` blanco al 18 % (Tinta) o al 16 % (Papel). |
+| Rojo sólido | Texto `#160808` en Tinta (el blanco no llega a 4,5:1) y `#FFFFFF` en Papel. Velo: rojo al 12 % en Tinta y al 8 % en Papel, hover al 20 % y al 14 %, borde al 34 % y al 30 %. Hover sólido `#E86A6A` y `#9C2424`. |
+| Campos | Fondo elevado y hairline, hover con borde fuerte, foco con borde petróleo y velo de 3 px (`--focus-ring`). Error con `aria-invalid`, borde rojo, icono y texto. Etiquetas de 13/20 px en 500 y tono secundario. Altura de 44 px en las barras de herramientas móviles. |
+| Casillas y radios | Propios, de 16 px y radio de 4 px, borde de 1,5 px. Marcados en petróleo con la marca en el color de texto sobre petróleo; estado parcial con guion. Interruptor `.switch` de 34 × 20 px con radio de 6 px, sin píldora, usado en «Hacer mi perfil público». |
+| Chips de filtro | 32 px, radio de 8 px. La casilla queda siempre visible para que el ancho no cambie. Marcado: velo y borde petróleo. |
+| Segmentados | Segmentos de igual ancho y un resaltado que solo se desliza (`transform`, 200 ms). Activo: `#2A2F37` en Tinta y `#FFFFFF` con sombra mínima en Papel. Aplicado al cambio Tinta / Papel, a Póster / Tabla y a los selectores del estudio de compartir. |
+| Keycaps | Mono de 12/16 px, 20 px de alto, radio de 4 px, fondo de superficie y borde inferior de relieve. |
+| Slider de progreso | `.progress-range`: pista de 6 px, relleno petróleo (`--range-p`, que fija `syncRangeFill`), pulgar cinta y 44 px de zona táctil. Está en el diálogo de abandonar o pausar y en «Añadir avance» del diario cuando el libro tiene páginas; arranca en la última página registrada y rellena página y porcentaje. |
+| Nota | `mountRatingInput`: cinco estrellas de 24 px con medias estrellas, previsualización al pasar el ratón, flechas ±0,5, Supr para quitarla y botón «Quitar nota». Muestra la cifra en mono y una palabra (Muy flojo, Flojo, Irregular, Correcto, Bueno, Muy bueno, Imprescindible, De cabecera). Sustituye al campo numérico en «Editar ficha» y en «Añadir libro»; el valor sigue viajando como `decimal_rating`. |
+| Popovers | Sombra `--pop-shadow` en el menú de acciones, el desplegable de BookDive y el tooltip de la línea de tiempo. |
+
+- **Alias retirados:** `--bg-card` y `--bg-elev` ya no existen; todo el CSS y el JS usan `--surface` y `--surface-raised`. `--bg-hover` se mantiene como escalón de hover.
+- **Pendiente para sus pasos:** el popover de filtros y el bottom sheet móvil de la maqueta se montan al rehacer el catálogo (2.2). El estado de carga con spinner en botones se añadirá cuando una vista lo necesite.
+

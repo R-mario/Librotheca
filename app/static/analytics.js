@@ -59,7 +59,7 @@ window.LibraryAnalytics = (function () {
       hlGreen: v("--hl-green", isLight ? "#6e5ba6" : "#a897d6"),
       hlBlue: v("--hl-blue", isLight ? "#1f7f8a" : "#6cc3cc"),
       hlRed: v("--hl-red", isLight ? "#b04d68" : "#db8fa2"),
-      bgTooltip: v("--bg-card", isLight ? "#ffffff" : "#181b20"),
+      bgTooltip: v("--surface", isLight ? "#ffffff" : "#181b20"),
       borderTooltip: v("--border-strong", isLight ? "rgba(18, 20, 24,0.20)" : "rgba(238, 240, 244,0.18)"),
       heatRamp: isLight
         ? ["#eceef2", "#b5d0d7", "#7eb3bc", "#4896a0", "#117885"]

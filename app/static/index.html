@@ -20,7 +20,7 @@
   <link rel="preload" href="/static/vendor/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/vendor/fonts/museomoderno-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
 </head>
 <body class="access-pending">
   <!-- Símbolo Nivola · Bruma con cinta (docs/rediseno-nivola/bruma-con-cinta.svg) -->
@@ -1250,7 +1250,7 @@
             </select>
           </div>
         </div>
-        <div class="form-grid-3">
+        <div class="form-grid-2">
           <div>
             <label for="ab-genre">Temática</label>
             <select id="ab-genre" name="primary_genre"></select>
@@ -1259,10 +1259,10 @@
             <label for="ab-pages">Páginas</label>
             <input type="number" id="ab-pages" name="pages" min="1" max="5000" placeholder="ej. 350" />
           </div>
-          <div>
-            <label for="ab-rating">Nota (0.5–5.0)</label>
-            <input type="number" id="ab-rating" name="decimal_rating" step="0.5" min="0.5" max="5" placeholder="Opcional" />
-          </div>
+        </div>
+        <div>
+          <label id="ab-rating-label">Tu nota</label>
+          <div class="rating-input" id="ab-rating-input" data-name="decimal_rating" data-labelledby="ab-rating-label"></div>
         </div>
         <div class="form-grid-2">
           <div>
@@ -1393,7 +1393,7 @@
     <form class="auth-form" id="account-form">
       <label>Nombre visible<input name="display_name" type="text" autocomplete="nickname" required maxlength="80" /></label>
       <div class="profile-privacy-box">
-        <label class="inline-choice profile-public-toggle">
+        <label class="inline-choice switch profile-public-toggle">
           <input type="checkbox" name="library_public" id="account-library-public" />
           <span>Hacer mi perfil público</span>
         </label>
@@ -1737,7 +1737,7 @@
       </div>
       <div class="dnf-pane" data-pane="slider">
         <div class="dnf-readout"><output id="dnf-readout" class="mono">0 %</output><span id="dnf-readout-sub" class="dnf-sub"></span></div>
-        <input type="range" id="dnf-slider" min="0" max="100" step="1" value="0" aria-label="Punto de parada" />
+        <input type="range" id="dnf-slider" class="progress-range" min="0" max="100" step="1" value="0" aria-label="Punto de parada" />
         <div class="dnf-slider-scale mono" aria-hidden="true"><span>Inicio</span><span>Final</span></div>
         <label class="dnf-page-input hidden" id="dnf-page-wrap">Página exacta
           <input type="number" id="dnf-page" min="0" max="100000" inputmode="numeric" />
@@ -1806,11 +1806,11 @@
   </dialog>
 
   <script src="/static/users.js"></script>
-  <script src="/static/features.js?v=11"></script>
-  <script src="/static/bookdive.js?v=2"></script>
-  <script src="/static/analytics.js?v=5"></script>
+  <script src="/static/features.js?v=12"></script>
+  <script src="/static/bookdive.js?v=3"></script>
+  <script src="/static/analytics.js?v=6"></script>
   <script src="/static/wrapped.js?v=2"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

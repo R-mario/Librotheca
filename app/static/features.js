@@ -71,7 +71,7 @@ window.MiLibrotecaFeatures = (function () {
       secondary: v("--series-2", isPaper ? "#6b7383" : "#7d8696"),
       tertiary: v("--series-3", isPaper ? "#4f7f88" : "#5f8d96"),
       positive: v("--positive", isPaper ? "#1c7d52" : "#3eb87f"),
-      bgTooltip: v("--bg-card", isPaper ? "#ffffff" : "#181b20"),
+      bgTooltip: v("--surface", isPaper ? "#ffffff" : "#181b20"),
       borderTooltip: v("--border-strong", isPaper ? "rgba(18, 20, 24,0.20)" : "rgba(238, 240, 244,0.18)"),
     };
   }

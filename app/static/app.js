@@ -271,6 +271,95 @@
     + `<path d="${STAR_PATH_D}" transform="translate(64 0)"/>`
     + `</svg>`;
 
+  /* ---- Controles del paso 0.2: nota con medias estrellas y slider de progreso ---- */
+  const RATING_WORDS = [
+    [5, "De cabecera"], [4.5, "Imprescindible"], [3.5, "Muy bueno"], [3, "Bueno"],
+    [2.5, "Correcto"], [2, "Irregular"], [1, "Flojo"], [0.5, "Muy flojo"],
+  ];
+  const ratingWord = v => (v > 0 ? (RATING_WORDS.find(([min]) => v >= min) || RATING_WORDS[RATING_WORDS.length - 1])[1] : "Sin nota");
+  const formatRatingValue = v => (v > 0 ? String(Math.round(v * 100) / 100).replace(".", ",") : "—");
+
+  // Selector de nota: un input oculto guarda el valor para que FormData lo envíe igual que antes.
+  function mountRatingInput(el, value) {
+    if (!el) return;
+    const name = el.dataset.name || "decimal_rating";
+    const labelled = el.dataset.labelledby ? `aria-labelledby="${esc(el.dataset.labelledby)}"` : 'aria-label="Tu nota"';
+    const star = `<span class="rating-input-star">`
+      + `<svg class="is-empty" viewBox="1 1 12 12" aria-hidden="true"><path d="${STAR_PATH_D}"/></svg>`
+      + `<svg class="is-fill" viewBox="1 1 12 12" aria-hidden="true"><path d="${STAR_PATH_D}"/></svg></span>`;
+    el.innerHTML = `<input type="hidden" name="${esc(name)}" />`
+      + `<span class="rating-input-stars" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="5" ${labelled}>${star.repeat(5)}</span>`
+      + `<span class="rating-input-value">—</span>`
+      + `<span class="rating-input-word"></span>`
+      + `<button type="button" class="btn-ghost btn-sm" data-rating-clear>Quitar nota</button>`;
+    const hidden = el.querySelector("input");
+    const starsEl = el.querySelector(".rating-input-stars");
+    const stars = [...el.querySelectorAll(".rating-input-star")];
+    const valueEl = el.querySelector(".rating-input-value");
+    const wordEl = el.querySelector(".rating-input-word");
+    const clearBtn = el.querySelector("[data-rating-clear]");
+    let current = Number(value) > 0 ? Math.min(5, Number(value)) : 0;
+
+    const show = (v, preview = false) => {
+      stars.forEach((s, i) => s.style.setProperty("--f", Math.max(0, Math.min(1, v - i))));
+      valueEl.textContent = formatRatingValue(v);
+      wordEl.textContent = ratingWord(v);
+      starsEl.classList.toggle("is-preview", preview);
+    };
+    const set = v => {
+      current = Math.max(0, Math.min(5, v));
+      hidden.value = current ? String(current) : "";
+      show(current);
+      starsEl.setAttribute("aria-valuenow", String(current));
+      starsEl.setAttribute("aria-valuetext", current ? `${formatRatingValue(current)} de 5, ${ratingWord(current)}` : "Sin nota");
+      clearBtn.hidden = !current;
+    };
+    // La mitad izquierda de cada estrella vale media
+    const valueAt = x => {
+      for (let i = 0; i < stars.length; i++) {
+        const r = stars[i].getBoundingClientRect();
+        if (x < r.left + r.width / 2) return i + 0.5;
+        if (x <= r.right + 2) return i + 1;
+      }
+      return 5;
+    };
+    const step = d => set(Math.round((current + d) * 2) / 2);
+
+    starsEl.addEventListener("pointermove", e => { if (e.pointerType === "mouse") show(valueAt(e.clientX), true); });
+    starsEl.addEventListener("pointerleave", () => show(current));
+    starsEl.addEventListener("click", e => { const v = valueAt(e.clientX); set(v === current ? 0 : v); });
+    starsEl.addEventListener("keydown", e => {
+      if (e.key === "ArrowRight" || e.key === "ArrowUp") { e.preventDefault(); step(0.5); }
+      else if (e.key === "ArrowLeft" || e.key === "ArrowDown") { e.preventDefault(); step(-0.5); }
+      else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); set(0); }
+    });
+    clearBtn.addEventListener("click", () => { set(0); starsEl.focus(); });
+    set(current);
+  }
+
+  // Última página conocida del diario (por fecha), para arrancar el slider ahí
+  function lastProgressPage(b) {
+    const pages = Number(b.pages) || 0;
+    const latest = (b.progress_updates || [])
+      .filter(p => p.page != null || p.percent != null)
+      .sort((x, y) => String(y.created_at || "").localeCompare(String(x.created_at || "")))[0];
+    if (!latest || !pages) return 0;
+    const page = latest.page != null ? Number(latest.page) : Math.round(Number(latest.percent) * pages / 100);
+    return Math.max(0, Math.min(pages, page || 0));
+  }
+
+  // Relleno petróleo del slider de progreso hasta el valor actual
+  function syncRangeFill(input) {
+    if (!input) return;
+    const min = Number(input.min) || 0;
+    const max = Number(input.max) || 100;
+    const pct = max > min ? ((Number(input.value) - min) / (max - min)) * 100 : 0;
+    input.style.setProperty("--range-p", `${Math.max(0, Math.min(100, pct))}%`);
+  }
+  document.addEventListener("input", e => {
+    if (e.target instanceof HTMLInputElement && e.target.classList.contains("progress-range")) syncRangeFill(e.target);
+  });
+
   const ICO_SIG_QUOTE = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.5h7v9.25L7 9.5l-3.5 2.25V2.5Z"/></svg>`;
   const ICO_SIG_NOTE = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 2.25 11.75 4.25 5 11H3V9L9.75 2.25Z"/></svg>`;
   const ICO_SIG_REVIEW = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.75h8M3 7h8M3 10.25h5.25"/></svg>`;
@@ -419,6 +508,7 @@
       pageInput.value = pages ? Math.round(percent * pages / 100) : "";
       readout.textContent = inPage ? `pág. ${Math.round(percent * pages / 100)}` : `${Math.round(percent)} %`;
       sub.textContent = pages ? (inPage ? `${Math.round(percent)} %` : `pág. ${Math.round(percent * pages / 100)} de ${pages}`) : "";
+      syncRangeFill(slider);
       $$("#dnf-approx button").forEach(btn => btn.classList.toggle("active", Number(btn.dataset.pct) === approx));
     };
     const setMode = m => {
@@ -1112,6 +1202,7 @@
     if (!m) return;
     const form = $("#form-add-book");
     if (form) form.reset();
+    mountRatingInput($("#ab-rating-input"), null);
     const gSel = $("#ab-genre");
     if (gSel) {
       gSel.innerHTML = `<option value="">Sin clasificar</option>` + getGenreOptions().map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
@@ -1667,7 +1758,7 @@
             ${writable && ["currently-reading", "paused", "to-read"].includes(b.shelf) ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Abandonar</button>` : ""}
             ${writable && b.shelf === "forgotten" ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Cambiar punto de parada</button>` : ""}
             ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-edit-book">Editar ficha</button>` : ""}
-            ${writable && isManualBook ? `<button type="button" class="btn-danger-link" id="btn-delete-book">Eliminar libro</button>` : ""}
+            ${writable && isManualBook ? `<button type="button" class="btn-danger btn-sm" id="btn-delete-book">Eliminar libro</button>` : ""}
           </div>
         </div>
 
@@ -1718,7 +1809,7 @@
 
           ${writable ? `
           <form id="form-edit-book" class="inline-form hidden">
-            <div class="form-grid-3">
+            <div class="form-grid-2">
               <div>
                 <label>Estantería</label>
                 <select name="shelf">
@@ -1736,10 +1827,10 @@
                   })()}
                 </select>
               </div>
-              <div>
-                <label>Nota decimal (0.5–5.0)</label>
-                <input type="number" step="0.5" min="0.5" max="5" name="decimal_rating" value="${b.decimal_rating || ""}" placeholder="ej. 4.5" />
-              </div>
+            </div>
+            <div>
+              <label id="edit-rating-label">Tu nota</label>
+              <div class="rating-input" id="edit-rating-input" data-name="decimal_rating" data-labelledby="edit-rating-label" data-value="${b.decimal_rating || ""}"></div>
             </div>
             <div class="form-grid-edit">
               <div>
@@ -1822,6 +1913,11 @@
             </h3>
             ${writable ? `
             <form id="form-add-prog" class="inline-form hidden">
+              ${b.pages ? `
+              <div class="prog-range-field">
+                <input type="range" class="progress-range" id="prog-range" min="0" max="${b.pages}" step="1" value="${lastProgressPage(b)}" aria-label="Página actual" />
+                <div class="progress-range-scale"><span>0</span><span id="prog-range-read">Página ${lastProgressPage(b)} de ${b.pages}</span><span>${b.pages}</span></div>
+              </div>` : ""}
               <div class="form-grid-2">
                 <div>
                   <label>Página actual</label>
@@ -2139,6 +2235,37 @@
       });
     }
 
+    const progRange = $("#prog-range");
+    if (progRange && b.pages) {
+      const progForm = $("#form-add-prog");
+      const pageIn = progForm.querySelector('[name="page"]');
+      const pctIn = progForm.querySelector('[name="percent"]');
+      const readout = $("#prog-range-read");
+      const paint = page => {
+        const pct = Math.round(page / b.pages * 100);
+        readout.textContent = `Página ${page} de ${b.pages} · ${pct} %`;
+        progRange.setAttribute("aria-valuetext", `Página ${page} de ${b.pages}, ${pct} %`);
+        syncRangeFill(progRange);
+        return pct;
+      };
+      paint(Number(progRange.value));
+      progRange.addEventListener("input", () => {
+        const page = Number(progRange.value);
+        pageIn.value = page;
+        pctIn.value = paint(page);
+      });
+      pageIn.addEventListener("input", () => {
+        if (pageIn.value === "") return;
+        progRange.value = Math.min(b.pages, Number(pageIn.value));
+        pctIn.value = paint(Number(progRange.value));
+      });
+      pctIn.addEventListener("input", () => {
+        if (pctIn.value === "") return;
+        progRange.value = Math.round(Math.min(100, Number(pctIn.value)) * b.pages / 100);
+        pageIn.value = progRange.value;
+        paint(Number(progRange.value));
+      });
+    }
     $("#btn-toggle-add-prog")?.addEventListener("click", () => $("#form-add-prog")?.classList.toggle("hidden"));
     $("#btn-cancel-add-prog")?.addEventListener("click", () => $("#form-add-prog")?.classList.add("hidden"));
     $("#form-add-prog")?.addEventListener("submit", async e => {
@@ -2207,6 +2334,8 @@
       const extra = await askStop(b, "abandon");
       if (extra) await changeShelf(b, "forgotten", extra);
     });
+    const editRating = $("#edit-rating-input");
+    if (editRating) mountRatingInput(editRating, editRating.dataset.value);
     $("#btn-toggle-edit-book")?.addEventListener("click", () => $("#form-edit-book")?.classList.toggle("hidden"));
     $("#btn-cancel-edit-book")?.addEventListener("click", () => $("#form-edit-book")?.classList.add("hidden"));
     $("#form-edit-book")?.addEventListener("submit", async e => {

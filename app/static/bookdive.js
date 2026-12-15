@@ -69,8 +69,8 @@ window.BookDive = (function () {
     return {
       isPaper,
       bg: v("--bg", isPaper ? "#f4f5f7" : "#121418"),
-      bgCard: v("--bg-card", isPaper ? "#ffffff" : "#181b20"),
-      bgElev: v("--bg-elev", isPaper ? "#eceef2" : "#21252c"),
+      bgCard: v("--surface", isPaper ? "#ffffff" : "#181b20"),
+      bgElev: v("--surface-raised", isPaper ? "#eceef2" : "#21252c"),
       text: v("--text", isPaper ? "#121418" : "#eef0f4"),
       textSec: v("--text-secondary", isPaper ? "#4b5260" : "#a7aebc"),
       muted: v("--text-muted", isPaper ? "#656d7d" : "#788090"),
@@ -667,7 +667,7 @@ window.BookDive = (function () {
         : "";
 
       const addBtn = (!it.in_library && writable)
-        ? `<button type="button" class="btn-primary btn-xs bd-act-add" data-cat="${esc(it.id)}">+ A pendientes</button>`
+        ? `<button type="button" class="btn-secondary btn-xs bd-act-add" data-cat="${esc(it.id)}">+ A pendientes</button>`
         : "";
 
       return `
