@@ -98,12 +98,12 @@ Usa **una única rampa de neutros del mismo matiz frío-mineral** por tema (nunc
 
 ## 4. Arquitectura de Información acordada
 
-- **4 destinos principales** en barra superior limpia (escritorio) y barra inferior fija (móvil):
+- **4 destinos principales** en barra superior limpia (escritorio) y barra inferior fija (móvil). La pestaña activa se marca con un subrayado petróleo de 2 px (aplicado en el paso 1.1):
   1. **`Inicio`**: Hero asimétrico *Leyendo ahora* + *Pulso del año* (reto anual + entrada al Anuario) + *Feed cronológico de actividad* con selector preparado para futura red social (`Mi actividad` · `Siguiendo / Perfiles`) + módulo vivo *Qué leer después*.
   2. **`Descubrir`**: Flujos agrupados en lenguaje natural (*Qué leer de tus pendientes*, *Descubrir algo nuevo*, *Libros parecidos a…*), sin jerga ni submenús escondidos.
   3. **`Estadísticas`**: Filtro global / por año visible + 3–4 KPIs limpios (sin sparklines decorativos) + bloques asimétricos con 1 gran gráfico protagonista y 1 lista/tabla complementaria + acceso al *Anuario Nivola*.
   4. **`Mi perfil`**: Cabecera minimalista (avatar, bio, cifras clave, enlace compartible) + subpestañas (`Libros` · `Citas` · `Listas y favoritos` · `Tu año`). En `Libros`: **estanterías horizontales por estado** + botón **"Ver todo"** al catálogo completo (búsqueda + línea rápida de estado + botón **Filtros** en popover/bottom sheet + conmutador **Póster / Tabla**).
-- **Utilidades secundarias** (Importar, Hardcover, Buscar portadas, Actualizar, Guía, Admin, Usuarios): agrupadas limpiamente en menú de **Cuenta / Ajustes** junto al buscador global `Ctrl K` y el cambio `Tinta / Papel`.
+- **Utilidades secundarias** (Importar, Hardcover, Buscar portadas, Actualizar, Guía, Admin, Usuarios): agrupadas limpiamente en menú de **Cuenta / Ajustes** junto al buscador global `Ctrl K`. El cambio `Tinta / Papel` va dentro de ese menú.
 - **Estudio de imágenes para compartir:** 4 plantillas editoriales de autor (*Póster de portada*, *Página de cita*, *Ficha de reseña*, *Tarjeta de lectura*) en `9:16`, `4:5` y `1:1` con sello discreto **Nivola**.
 - **Anuario Nivola (Wrapped):** Revista anual scrolleable en una sola página con capítulos asimétricos, gráficos interactivos, podio, revelación del **Arquetipo / Avatar ilustrado de lector** y botón para exportar cada capítulo como imagen.
 

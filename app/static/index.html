@@ -20,7 +20,7 @@
   <link rel="preload" href="/static/vendor/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/vendor/fonts/museomoderno-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body class="access-pending">
   <!-- Símbolo Nivola · Bruma con cinta (docs/rediseno-nivola/bruma-con-cinta.svg) -->
@@ -39,134 +39,163 @@
   </svg>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand" id="brand-home" role="button" tabindex="0" aria-label="Nivola, ir al inicio">
+      <button type="button" class="brand" id="brand-home" aria-label="Nivola, ir a Inicio">
         <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#nivola-mark"/></svg>
-        <div class="brand-title">Nivola</div>
-        <div class="brand-sub" id="brand-sub">Cargando biblioteca…</div>
-      </div>
+        <span class="brand-title">Nivola</span>
+      </button>
 
-      <nav class="nav-tabs" role="tablist" aria-label="Vistas principales">
-        <button type="button" class="nav-tab active" data-view="library" role="tab" aria-selected="true">
+      <nav class="nav-tabs" id="nav-main" aria-label="Principal">
+        <button type="button" class="nav-tab active" data-nav="home" aria-current="page">
           <svg class="nav-tab-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3.5 4.75A1.75 1.75 0 0 1 5.25 3h3.25A2.5 2.5 0 0 1 10 3.75 2.5 2.5 0 0 1 11.5 3h3.25a1.75 1.75 0 0 1 1.75 1.75v10.5a1.25 1.25 0 0 1-1.25 1.25h-3.5A1.75 1.75 0 0 0 10 17.75a1.75 1.75 0 0 0-1.75-1.25h-3.5a1.25 1.25 0 0 1-1.25-1.25V4.75Z" />
-            <path d="M10 3.75v13.5" />
+            <path d="M3.5 9 10 3.75 16.5 9v7a1 1 0 0 1-1 1H12.5v-4.5h-5V17H4.5a1 1 0 0 1-1-1V9Z" />
           </svg>
-          <span class="nav-tab-label">Biblioteca</span>
+          <span class="nav-tab-label">Inicio</span>
         </button>
-        <button type="button" class="nav-tab" data-view="discover" role="tab" aria-selected="false">
+        <button type="button" class="nav-tab" data-nav="discover">
           <svg class="nav-tab-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="10" cy="10" r="7.25" />
             <path d="m13 7-1.6 4.4L7 13l1.6-4.4L13 7Z" />
           </svg>
-          <span class="nav-tab-label nav-label-full">Recomendaciones</span>
-          <span class="nav-tab-label nav-label-short">Descubrir</span>
+          <span class="nav-tab-label">Descubrir</span>
         </button>
-        <button type="button" class="nav-tab" data-view="quotes" role="tab" aria-selected="false">
-          <svg class="nav-tab-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5.25 3.5h9.5v13.25L10 13.5l-4.75 3.25V3.5Z" />
-          </svg>
-          <span class="nav-tab-label">Citas</span>
-        </button>
-        <button type="button" class="nav-tab" data-view="analytics" role="tab" aria-selected="false">
+        <button type="button" class="nav-tab" data-nav="analytics">
           <svg class="nav-tab-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3.5 16.5h13" />
             <path d="M6 16.5v-5.5M10 16.5v-10M14 16.5v-7.5" />
           </svg>
           <span class="nav-tab-label">Estadísticas</span>
         </button>
-        <button type="button" class="nav-tab" data-view="year" role="tab" aria-selected="false">
+        <button type="button" class="nav-tab" data-nav="profile">
           <svg class="nav-tab-ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4.25" width="14" height="13" rx="2" />
-            <path d="M3 8h14M6.5 2.5V6m7-3.5V6M7 12.5l2 2 4-4" />
+            <circle cx="10" cy="7" r="3.25" />
+            <path d="M3.75 17c.6-3 3.1-4.75 6.25-4.75s5.65 1.75 6.25 4.75" />
           </svg>
-          <span class="nav-tab-label">Tu año</span>
+          <span class="nav-tab-label" id="nav-profile-label">Mi perfil</span>
         </button>
+        <span class="nav-ind" aria-hidden="true"></span>
       </nav>
 
       <div class="topbar-actions">
-        <button type="button" class="btn-ghost btn-sm" id="btn-cmd-open" title="Búsqueda rápida global (Ctrl+K)" aria-label="Búsqueda rápida">
+        <button type="button" class="topbar-search" id="btn-cmd-open" aria-label="Buscar en Nivola" aria-keyshortcuts="Control+K Meta+K" title="Buscar (Ctrl K)">
           <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
             <circle cx="7.25" cy="7.25" r="4.75" />
             <path d="m13.5 13.5-2.9-2.9" />
           </svg>
-          <kbd class="kbd-hint">Ctrl K</kbd>
+          <span class="topbar-search-label">Buscar en Nivola</span>
+          <kbd class="kbd-key">Ctrl K</kbd>
         </button>
 
-        <button type="button" class="btn-ghost btn-sm hidden" id="btn-profiles" title="Explorar perfiles públicos" aria-label="Perfiles públicos">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="6.25" cy="5.5" r="2.25" />
-            <path d="M2.25 13c.4-2.1 2-3.25 4-3.25s3.6 1.15 4 3.25" />
-            <circle cx="11.25" cy="6.25" r="1.75" />
-            <path d="M10.75 9.85c1.35.25 2.55 1.1 3 2.65" />
+        <button type="button" class="account-btn" id="btn-account-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu" aria-label="Cuenta y ajustes" title="Cuenta y ajustes">
+          <span class="account-avatar" id="account-avatar" aria-hidden="true"></span>
+          <svg class="account-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m3 4.5 3 3 3-3" />
           </svg>
-          <span class="btn-label">Perfiles</span>
         </button>
 
-        <button type="button" class="btn-ghost btn-sm" id="btn-guide-open" title="¿Qué es esto? y guía para importar desde Goodreads" aria-label="Guía y cómo importar desde Goodreads">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="8" cy="8" r="6" />
-            <path d="M6.25 6.2a1.85 1.85 0 0 1 3.55.65c0 1.2-1.8 1.55-1.8 2.65" />
-            <circle cx="8" cy="11.6" r=".55" fill="currentColor" stroke="none" />
-          </svg>
-          <span class="btn-label">Guía</span>
-        </button>
+        <div class="account-scrim" id="account-scrim" aria-hidden="true"></div>
+        <div class="account-menu" id="account-menu" role="menu" aria-label="Cuenta y ajustes">
+          <div class="account-handle-bar" aria-hidden="true"></div>
+          <div class="account-who" role="none">
+            <span class="account-avatar account-avatar-lg" id="account-avatar-lg" aria-hidden="true"></span>
+            <div class="account-who-text">
+              <div class="account-name" id="account-name">Visitante</div>
+              <div class="account-user" id="account-user"></div>
+              <span class="readonly-pill hidden" id="readonly-badge">
+                <svg class="ico-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="4" y="9" width="12" height="8" rx="1.75" />
+                  <path d="M6.75 9V6.5a3.25 3.25 0 0 1 6.5 0V9" />
+                </svg>
+                Solo lectura
+              </span>
+            </div>
+          </div>
 
-        <div class="topbar-secondary" id="topbar-secondary">
-          <button type="button" class="btn-ghost btn-sm hidden" id="btn-account">Mi cuenta</button>
-          <button type="button" class="btn-ghost btn-sm write-only" id="btn-import">Importar lecturas</button>
-            <button type="button" class="btn-ghost btn-sm write-only" id="btn-refresh-covers" title="Buscar y descargar portadas faltantes">
-              <svg class="ico" id="ico-refresh-covers" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+          <div class="account-row" role="none">
+            <span class="account-row-label" id="theme-label">Tema</span>
+            <div class="theme-switch" id="theme-toggle" role="group" aria-labelledby="theme-label">
+              <button type="button" class="theme-opt theme-opt-ink" data-theme-set="ink" aria-pressed="true">Tinta</button>
+              <button type="button" class="theme-opt theme-opt-paper" data-theme-set="paper" aria-pressed="false">Papel</button>
+            </div>
+          </div>
+
+          <div class="menu-group write-only" role="group" aria-labelledby="menu-group-library">
+            <div class="menu-group-label" id="menu-group-library">Biblioteca</div>
+            <button type="button" class="menu-item write-only" id="btn-import" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 3v9.5M6.5 9 10 12.5 13.5 9M3.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-1" />
               </svg>
-              <span id="btn-refresh-covers-label">Buscar portadas</span>
-              <span class="filter-badge hidden" id="missing-covers-count">0</span>
+              <span class="menu-item-label">Importar lecturas</span>
             </button>
-          <button type="button" class="btn-ghost btn-sm" id="btn-pipeline-open" title="Actualizar fuentes locales y externas">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 2.5v7.25M5.25 7.25 8 10l2.75-2.75M2.75 12.25v.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-.5" />
-            </svg>
-            <span class="btn-label">Actualizar</span>
-          </button>
-          <button type="button" class="btn-ghost btn-sm" id="btn-hc-pull" title="Comparar y sincronizar con Hardcover">
-            <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
-            </svg>
-            <span class="btn-label">Hardcover</span>
-          </button>
-          <span class="readonly-pill hidden" id="readonly-badge" title="Modo solo lectura">Solo lectura</span>
-          <button type="button" class="btn-ghost btn-sm hidden" id="manage-users">Usuarios</button>
-          <button type="button" class="btn-ghost btn-sm hidden" id="btn-auth-action" title="Acceso de administrador">
-            <svg class="ico" id="ico-auth-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3.25" y="7.25" width="9.5" height="6.5" rx="1.5" />
-              <path d="M5.5 7.25V5a2.5 2.5 0 0 1 5 0v2.25" />
-            </svg>
-            <span class="btn-label" id="btn-auth-label">Admin</span>
-          </button>
+            <button type="button" class="menu-item write-only" id="btn-refresh-covers" role="menuitem" tabindex="-1">
+              <svg class="ico" id="ico-refresh-covers" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3.5" y="3.5" width="13" height="13" rx="2" />
+                <circle cx="7.75" cy="7.75" r="1.25" />
+                <path d="m16.5 12.5-3.5-3.5-7.5 7.5" />
+              </svg>
+              <span class="menu-item-label" id="btn-refresh-covers-label">Buscar portadas</span>
+              <span class="menu-badge hidden" id="missing-covers-count">0</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-pipeline-open" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3.25h-3.25" />
+              </svg>
+              <span class="menu-item-label">Actualizar fuentes</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-hc-pull" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 7.5h11.5l-3-3M16 12.5H4.5l3 3" />
+              </svg>
+              <span class="menu-item-label">Sincronizar con Hardcover</span>
+            </button>
+          </div>
+
+          <div class="menu-group" role="group" aria-label="Cuenta">
+            <button type="button" class="menu-item hidden" id="btn-account" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.5 6h7M14.5 6h2M3.5 14h2M9.5 14h7" />
+                <circle cx="12.5" cy="6" r="2" />
+                <circle cx="7.5" cy="14" r="2" />
+              </svg>
+              <span class="menu-item-label">Ajustes de la cuenta</span>
+            </button>
+            <button type="button" class="menu-item hidden" id="manage-users" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="7" r="3" />
+                <path d="M2.75 16.5c.5-2.75 2.6-4.25 5.25-4.25 1.3 0 2.45.35 3.35 1M15 10.5v5M12.5 13h5" />
+              </svg>
+              <span class="menu-item-label" id="manage-users-label">Usuarios e invitaciones</span>
+            </button>
+            <button type="button" class="menu-item hidden" id="btn-profiles" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="7.75" cy="7" r="2.75" />
+                <path d="M2.75 16c.5-2.6 2.5-4 5-4s4.5 1.4 5 4" />
+                <circle cx="14" cy="7.75" r="2.1" />
+                <path d="M13.5 12.3c1.6.3 3 1.3 3.6 3.2" />
+              </svg>
+              <span class="menu-item-label">Perfiles públicos</span>
+            </button>
+            <button type="button" class="menu-item" id="btn-guide-open" role="menuitem" tabindex="-1">
+              <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.25" />
+                <path d="M7.9 7.8a2.2 2.2 0 0 1 4.25.8c0 1.45-2.15 1.85-2.15 3.2" />
+                <circle cx="10" cy="14.4" r=".6" fill="currentColor" stroke="none" />
+              </svg>
+              <span class="menu-item-label">Guía de Nivola</span>
+            </button>
+          </div>
+
+          <div class="menu-group" role="group" aria-label="Sesión">
+            <button type="button" class="menu-item hidden" id="btn-auth-action" role="menuitem" tabindex="-1">
+              <svg class="ico ico-logout" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 16.5H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h3M13 13.5l3.5-3.5L13 6.5M16.5 10H8" />
+              </svg>
+              <svg class="ico ico-login" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3.5h3A1.5 1.5 0 0 1 16.5 5v10a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 13.5 12 10 8.5 6.5M12 10H3.5" />
+              </svg>
+              <span class="menu-item-label" id="btn-auth-label">Entrar</span>
+            </button>
+          </div>
         </div>
-
-        <button type="button" class="theme-switch" id="theme-toggle" title="Alternar entre Tinta y Papel" aria-label="Alternar entre modo Tinta y modo Papel">
-          <span class="theme-opt theme-opt-ink">
-            <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M8 2.25 4.25 7.4a4.25 4.25 0 1 0 7.5 0L8 2.25Z" />
-            </svg>
-            <span class="theme-opt-label">Tinta</span>
-          </span>
-          <span class="theme-opt theme-opt-paper">
-            <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 2.5h5.5L12.5 5.5v8h-8.5v-11Z" />
-              <path d="M9.5 2.5v3h3" />
-            </svg>
-            <span class="theme-opt-label">Papel</span>
-          </span>
-        </button>
-
-        <button type="button" class="btn-ghost btn-sm mobile-more-btn" id="btn-mobile-more" title="Más opciones" aria-label="Más opciones" aria-expanded="false" aria-controls="topbar-secondary">
-          <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <circle cx="3.25" cy="8" r="1.25" />
-            <circle cx="8" cy="8" r="1.25" />
-            <circle cx="12.75" cy="8" r="1.25" />
-          </svg>
-        </button>
       </div>
     </div>
   </header>
@@ -183,8 +212,12 @@
       </div>
     </div>
 
-    <!-- ==================== VISTA 1: BIBLIOTECA ==================== -->
-    <section id="view-library" class="view active">
+    <!-- ==================== INICIO (provisional hasta el paso 1.2) ==================== -->
+    <section id="view-home" class="view active" aria-labelledby="home-title">
+      <header class="home-heading">
+        <h1 id="home-title">Entre manos</h1>
+        <p class="home-lead" id="home-lead">Lo que estás leyendo y lo último que has terminado.</p>
+      </header>
       <div id="library-welcome" class="library-welcome hidden">
         <div class="welcome-hero">
           <span class="welcome-kicker mono">¿De qué va esto? · spoiler: yet another bookslop app...</span>
@@ -253,8 +286,33 @@
           </div>
         </section>
       </div>
+      <section class="home-block" id="home-reading" aria-labelledby="home-reading-title">
+        <h2 class="home-block-title" id="home-reading-title">Leyendo ahora</h2>
+        <div class="reading-now-strip hidden" id="reading-now-strip"></div>
+        <p class="home-empty hidden" id="home-reading-empty">Ahora mismo no hay ninguna lectura en curso.</p>
+      </section>
+      <section class="home-block hidden" id="home-recent-block" aria-labelledby="home-recent-title">
+        <div class="home-block-head">
+          <h2 class="home-block-title" id="home-recent-title">Terminados hace poco</h2>
+          <button type="button" class="btn-ghost btn-sm" id="btn-home-library">Ver toda la biblioteca</button>
+        </div>
+        <div class="book-grid home-recent" id="home-recent"></div>
+      </section>
+    </section>
+
+    <nav class="profile-subnav hidden" id="profile-subnav" aria-label="Secciones del perfil">
+      <button type="button" class="profile-subtab" data-view="library" aria-current="page">Libros</button>
+      <button type="button" class="profile-subtab" data-view="quotes"><span id="subtab-quotes-label">Citas</span></button>
+      <button type="button" class="profile-subtab" data-view="year"><span id="subtab-year-label">Tu año</span></button>
+    </nav>
+
+    <!-- ==================== VISTA 1: BIBLIOTECA ==================== -->
+    <section id="view-library" class="view">
+      <div class="library-empty-note" id="library-empty-note">
+        <p>Tu biblioteca todavía está vacía.</p>
+        <button type="button" class="btn-secondary btn-sm" id="btn-library-start">Cómo empezar</button>
+      </div>
       <div class="library-heading" id="library-kpis" aria-label="Resumen de lectura"></div>
-      <div class="reading-now-strip hidden" id="reading-now-strip" aria-label="Leyendo ahora"></div>
 
       <div class="filter-panel">
         <div class="toolbar-row">
@@ -1116,20 +1174,22 @@
   <!-- ==================== MODAL: PALETA RÁPIDA Ctrl+K ==================== -->
   <div id="cmd-modal" class="center-modal hidden" aria-hidden="true">
     <div class="modal-backdrop" id="cmd-backdrop"></div>
-    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Búsqueda rápida">
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Buscar en Nivola">
       <div class="cmd-input-row">
-        <input type="search" id="cmd-input" class="cmd-input" placeholder="Buscar libro, autor, saga o cita" aria-label="Buscar libro, autor, saga o cita" autocomplete="off" />
-        <button type="button" class="btn-ghost btn-icon-only cmd-close-btn" id="btn-cmd-close" title="Cerrar" aria-label="Cerrar búsqueda">
-          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 4l8 8M12 4l-8 8" />
-          </svg>
-        </button>
+        <svg class="ico cmd-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="7.25" cy="7.25" r="4.75" />
+          <path d="m13.5 13.5-2.9-2.9" />
+        </svg>
+        <input type="search" id="cmd-input" class="cmd-input" placeholder="Libros, autores, citas o acciones" aria-label="Buscar libros, autores, citas o acciones" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="cmd-results" aria-autocomplete="list" />
+        <button type="button" class="cmd-esc" id="btn-cmd-close" aria-label="Cerrar búsqueda"><kbd class="kbd-key">Esc</kbd></button>
+        <button type="button" class="cmd-cancel" id="btn-cmd-cancel">Cancelar</button>
       </div>
-      <div id="cmd-results" class="cmd-results"></div>
+      <div id="cmd-results" class="cmd-results" role="listbox" aria-label="Resultados"></div>
       <div class="cmd-foot">
-        <span class="cmd-foot-item"><kbd class="kbd-key">↑↓</kbd> Navegar</span>
+        <span class="cmd-foot-item"><kbd class="kbd-key">↑</kbd><kbd class="kbd-key">↓</kbd> Moverse</span>
         <span class="cmd-foot-item"><kbd class="kbd-key">↵</kbd> Abrir</span>
         <span class="cmd-foot-item"><kbd class="kbd-key">Esc</kbd> Cerrar</span>
+        <span class="cmd-count" id="cmd-count" aria-live="polite"></span>
       </div>
     </div>
   </div>
@@ -1813,12 +1873,12 @@
     </div>
   </dialog>
 
-  <script src="/static/users.js"></script>
-  <script src="/static/features.js?v=12"></script>
+  <script src="/static/users.js?v=2"></script>
+  <script src="/static/features.js?v=13"></script>
   <script src="/static/bookdive.js?v=3"></script>
   <script src="/static/analytics.js?v=6"></script>
   <script src="/static/wrapped.js?v=2"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

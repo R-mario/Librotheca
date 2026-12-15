@@ -14,7 +14,8 @@
 - **Paso 0.1:** Aprobado y aplicado a la interfaz el 2026-12-15 (marca, fuentes, tokens de color y escala tipográfica).
 - **Paso 0.2:** Aprobado y aplicado el 2026-12-15 (botones, campos, casillas, chips, segmentados, slider de progreso, nota con medias estrellas y sombras de popover).
 - **Paso 0.3:** Aprobado y aplicado el 2026-12-15 (tarjetas, cita editorial e índice de catálogo con una sola densidad amplia). Fase 0 completa.
-- **Próximo paso:** `1.1 — Shell de navegación (escritorio y móvil), menú de cuenta y Ctrl K`
+- **Paso 1.1:** Aprobado y aplicado el 2026-12-15 (barra con cuatro destinos e indicador subrayado, menú de cuenta con el tema y paleta Ctrl K).
+- **Próximo paso:** `1.2 — Nuevo Inicio: Hero "Leyendo ahora" y "Pulso del año"`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
 ---
@@ -46,7 +47,7 @@
 - [x] **0.3** Tarjetas Uniformes, Cita Editorial y Tabla Índice
 
 ### Fase 1 — Navegación (Shell), Búsqueda Global y Nuevo `Inicio`
-- [ ] **1.1** Shell de Navegación (Desktop + Móvil), Menú de Cuenta y `Ctrl K`
+- [x] **1.1** Shell de Navegación (Desktop + Móvil), Menú de Cuenta y `Ctrl K`
 - [ ] **1.2** Nuevo `Inicio`: Hero "Leyendo ahora" y "Pulso del año"
 - [ ] **1.3** `Inicio`: Feed de Actividad (futuro social), "Qué leer después" y Bienvenida
 
@@ -148,3 +149,19 @@ Se mantiene **solo la tabla amplia**. En la maqueta, la compacta únicamente red
 - El avance de los libros en curso toma el último dato numérico del diario visible para el lector y, si falta, el porcentaje de Kobo. El índice de la biblioteca recibe solo el porcentaje del diario. El texto se consulta en la ficha o en el diario.
 - El marcador se aplica a la cita completa, que es la unidad de subrayado guardada. Se conservan los colores de los registros existentes.
 
+### 2026-12-15 · Paso 1.1 · Navegación, menú de cuenta y Ctrl K aprobados y aplicados
+
+El usuario eligió la **variante A**, con subrayado bajo la pestaña activa, y pidió que el cambio **Tinta / Papel** vaya dentro del menú de cuenta.
+
+| Pieza | Decisión |
+| --- | --- |
+| Barra superior | 64 px en escritorio y 56 px hasta 768 px. Marca a la izquierda y cuatro destinos: `Inicio`, `Descubrir`, `Estadísticas` y `Mi perfil`. El activo se marca con texto principal y un subrayado petróleo de 2 px que se desliza entre pestañas. |
+| Buscador | Botón de 240 × 36 px con `Ctrl K` visible. Desde 960 px se reduce a icono. |
+| Menú de cuenta | Popover de 304 px con avatar, nombre, usuario y la etiqueta «Solo lectura» cuando corresponde. Incluye el tema, las utilidades de biblioteca según el rol, los ajustes y la entrada o salida. Elementos de 36 px, 44 px en móvil. Se maneja con flechas, Inicio, Fin, Esc y Tab. |
+| Móvil | Barra inferior fija de 64 px con icono y texto. El indicador pasa al borde superior. El menú de cuenta se abre como hoja inferior con fondo y `Ctrl K` ocupa la pantalla con «Cancelar». |
+| Ctrl K | Sin texto muestra «Leyendo ahora», «Terminados hace poco» y acciones sugeridas. Al escribir agrupa libros, autores, citas y acciones, sin distinguir acentos y con la coincidencia subrayada. Elegir un autor filtra la biblioteca. Solo aparecen las acciones disponibles para quien mira. |
+
+- Equivalencias: Biblioteca pasa a `Mi perfil › Libros`, Citas a `Mi perfil › Citas`, Tu año a `Mi perfil › Tu año` y Recomendaciones a `Descubrir`. `Mi perfil` recuerda la última subpestaña.
+- `Inicio` es provisional hasta los pasos 1.2 y 1.3: muestra lo que se está leyendo y los últimos libros terminados, con acceso a toda la biblioteca.
+- La subpestaña `Listas y favoritos` queda oculta hasta el paso 2.1. Las subpestañas se ocultan si solo queda una visible.
+- Importar, buscar portadas, actualizar fuentes, Hardcover, usuarios, perfiles públicos y la guía salen de la barra y pasan al menú de cuenta.

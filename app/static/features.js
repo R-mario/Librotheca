@@ -1,5 +1,5 @@
 /* Librotheca — Módulos Avanzados: Compartir Citas, OCR Físicos, Citas Relacionadas,
-   Sagas, Selector "¿Qué leo ahora?", Wrapped, Cronología Mensual, Gantt, Ctrl+K,
+   Sagas, Selector "¿Qué leo ahora?", Wrapped, Cronología Mensual, Gantt, búsqueda Ctrl K,
    Hardcover Diff & Pipeline Runner */
 
 window.MiLibrotecaFeatures = (function () {
@@ -86,12 +86,129 @@ window.MiLibrotecaFeatures = (function () {
   }
 
   /* =========================================================================
-     1. COMMAND PALETTE (Ctrl+K)
+     1. BÚSQUEDA RÁPIDA (Ctrl K) — paso 1.1
+     Resultados agrupados en Libros, Autores, Citas y Acciones. Sin distinguir tildes.
      ========================================================================= */
+  const CMD_ICONS = {
+    author: '<path d="M14.5 3.5 6 12l-1.5 4 4-1.5L17 6a1.77 1.77 0 0 0-2.5-2.5Z"/>',
+    quote: '<path d="M5.25 3.5h9.5v13.25L10 13.5l-4.75 3.25V3.5Z"/>',
+    home: '<path d="M3.5 9 10 3.75 16.5 9v7a1 1 0 0 1-1 1H12.5v-4.5h-5V17H4.5a1 1 0 0 1-1-1V9Z"/>',
+    discover: '<circle cx="10" cy="10" r="7.25"/><path d="m13 7-1.6 4.4L7 13l1.6-4.4L13 7Z"/>',
+    stats: '<path d="M3.5 16.5h13"/><path d="M6 16.5v-5.5M10 16.5v-10M14 16.5v-7.5"/>',
+    books: '<path d="M4 3.5h3.5v13H4zM9.5 3.5H13v13H9.5zM14.75 4.25l2.9.8-2.5 11.6-2.9-.8z"/>',
+    year: '<rect x="3" y="4.25" width="14" height="13" rx="2"/><path d="M3 8h14M6.5 2.5V6m7-3.5V6"/>',
+    plus: '<path d="M10 4v12M4 10h12"/>',
+    import: '<path d="M10 3v9.5M6.5 9 10 12.5 13.5 9M3.5 14.5v1a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-1"/>',
+    covers: '<rect x="3.5" y="3.5" width="13" height="13" rx="2"/><circle cx="7.75" cy="7.75" r="1.25"/><path d="m16.5 12.5-3.5-3.5-7.5 7.5"/>',
+    refresh: '<path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.5v3.25h-3.25"/>',
+    sync: '<path d="M4 7.5h11.5l-3-3M16 12.5H4.5l3 3"/>',
+    ink: '<path d="M10 2.75 5.3 9.2a5.3 5.3 0 1 0 9.4 0L10 2.75Z"/>',
+    paper: '<path d="M5 3h6.9l3.6 3.75V17H5V3Z"/><path d="M11.9 3v3.75h3.6"/>',
+    settings: '<path d="M3.5 6h7M14.5 6h2M3.5 14h2M9.5 14h7"/><circle cx="12.5" cy="6" r="2"/><circle cx="7.5" cy="14" r="2"/>',
+    people: '<circle cx="7.75" cy="7" r="2.75"/><path d="M2.75 16c.5-2.6 2.5-4 5-4s4.5 1.4 5 4"/><circle cx="14" cy="7.75" r="2.1"/><path d="M13.5 12.3c1.6.3 3 1.3 3.6 3.2"/>',
+    help: '<circle cx="10" cy="10" r="7.25"/><path d="M7.9 7.8a2.2 2.2 0 0 1 4.25.8c0 1.45-2.15 1.85-2.15 3.2"/><circle cx="10" cy="14.4" r=".6" fill="currentColor" stroke="none"/>',
+  };
+  const cmdIcon = name => `<span class="cmd-ic" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${CMD_ICONS[name]}</svg></span>`;
+  const SHELF_LABELS = {
+    read: "Leído", "currently-reading": "Leyendo", "to-read": "Pendiente",
+    paused: "Pausado", forgotten: "Abandonado", "did-not-finish": "Abandonado",
+  };
+  const ratingFmt = new Intl.NumberFormat("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+  // Normaliza carácter a carácter para que los índices coincidan con el texto original.
+  const fold = s => Array.from(String(s ?? ""), ch => ch.normalize("NFD").replace(/[̀-ͯ]/g, "").toLocaleLowerCase("es")[0] || ch).join("");
+
+  function markMatch(text, q) {
+    const raw = String(text ?? "");
+    if (!q) return esc(raw);
+    const chars = Array.from(raw);
+    const i = Array.from(fold(raw)).join("").indexOf(q);
+    if (i < 0) return esc(raw);
+    const folded = Array.from(fold(raw));
+    // Convierte el índice sobre la cadena normalizada a índice de caracteres.
+    let pos = 0, start = -1;
+    for (let c = 0; c < folded.length; c++) {
+      if (pos === i) { start = c; break; }
+      pos += folded[c].length;
+    }
+    if (start < 0) return esc(raw);
+    const len = Array.from(q).length;
+    return esc(chars.slice(0, start).join("")) + `<span class="cmd-hit">${esc(chars.slice(start, start + len).join(""))}</span>` + esc(chars.slice(start + len).join(""));
+  }
+
+  function quoteSnippet(text, q) {
+    const raw = String(text ?? "");
+    const i = fold(raw).indexOf(q);
+    if (i < 60) return markMatch(raw, q);
+    const cut = raw.lastIndexOf(" ", i - 24);
+    return "…" + markMatch(raw.slice(cut + 1), q);
+  }
+
+  // Una acción solo aparece si su botón está disponible para quien mira la biblioteca.
+  const available = sel => {
+    const el = $(sel);
+    return !!el && el.getClientRects().length > 0;
+  };
+  const clickAction = sel => () => $(sel)?.click();
+
+  function cmdActions() {
+    const theme = ctx.getTheme?.() || "ink";
+    const books = ctx.getBooks();
+    const hasQuotes = !$('.profile-subtab[data-view="quotes"]')?.classList.contains("hidden");
+    const hasStats = !$('.nav-tab[data-nav="analytics"]')?.classList.contains("hidden");
+    return [
+      { icon: "home", label: "Ir a Inicio", keys: "inicio portada", run: () => ctx.navigate("home") },
+      available('.nav-tab[data-nav="discover"]') && { icon: "discover", label: "Ir a Descubrir", keys: "descubrir recomendaciones que leer bookdive", run: () => ctx.navigate("discover") },
+      hasStats && { icon: "stats", label: "Ir a Estadísticas", keys: "estadisticas graficos datos", run: () => ctx.navigate("analytics") },
+      { icon: "books", label: "Ver la biblioteca", keys: "mi perfil biblioteca libros catalogo", run: () => ctx.navigate("library") },
+      hasQuotes && { icon: "quote", label: $("#subtab-quotes-label")?.textContent === "Diario" ? "Ver el diario" : "Ver las citas", keys: "citas subrayados notas diario", run: () => ctx.navigate("quotes") },
+      hasStats && { icon: "year", label: "Abrir " + ($("#subtab-year-label")?.textContent || "Tu año"), keys: "tu año su año wrapped anuario resumen", run: () => ctx.navigate("year") },
+      ctx.canWrite() && { icon: "plus", label: "Añadir libro", keys: "añadir nuevo libro manual", run: clickAction("#btn-add-book-open") },
+      available("#btn-import") && { icon: "import", label: "Importar lecturas", keys: "importar goodreads storygraph csv kobo kindle", run: clickAction("#btn-import") },
+      available("#btn-refresh-covers") && books.some(b => b.cover_missing) && { icon: "covers", label: "Buscar portadas", keys: "portadas buscar descargar", run: clickAction("#btn-refresh-covers") },
+      available("#btn-pipeline-open") && { icon: "refresh", label: "Actualizar fuentes", keys: "actualizar fuentes kobo sincronizar", run: clickAction("#btn-pipeline-open") },
+      available("#btn-hc-pull") && { icon: "sync", label: "Sincronizar con Hardcover", keys: "hardcover sincronizar", run: clickAction("#btn-hc-pull") },
+      {
+        icon: theme === "ink" ? "paper" : "ink",
+        label: theme === "ink" ? "Cambiar a Papel" : "Cambiar a Tinta",
+        keys: "tema modo claro oscuro tinta papel",
+        run: () => ctx.setTheme?.(theme === "ink" ? "paper" : "ink"),
+      },
+      available("#btn-account") && { icon: "settings", label: "Ajustes de la cuenta", keys: "cuenta ajustes privacidad perfil publico contraseña", run: clickAction("#btn-account") },
+      available("#btn-profiles") && { icon: "people", label: "Perfiles públicos", keys: "perfiles publicos amigos lectores", run: clickAction("#btn-profiles") },
+      { icon: "help", label: "Guía de Nivola", keys: "guia ayuda goodreads", run: clickAction("#btn-guide-open") },
+    ].filter(Boolean);
+  }
+
+  function bookOption(b, q = "") {
+    const rating = b.decimal_rating || b.my_rating;
+    const meta = [esc(SHELF_LABELS[b.shelf] || "")];
+    if (rating) meta.push(`<span class="cmd-num">${ratingFmt.format(rating)}</span>`);
+    return {
+      html: `<span class="cmd-cover" aria-hidden="true">${ctx.buildCoverImgHtml ? ctx.buildCoverImgHtml(b, { lazy: true }) : ""}</span>
+        <span class="cmd-text"><span class="cmd-title">${markMatch(b.title, q)}</span>
+        <span class="cmd-sub">${markMatch(b.author, q)} · ${meta.filter(Boolean).join(" · ")}</span></span>`,
+      hint: "Abrir ficha",
+      label: b.title,
+      run: () => ctx.openBook(b.id),
+    };
+  }
+
+  function actionOption(a) {
+    return {
+      html: `${cmdIcon(a.icon)}<span class="cmd-text"><span class="cmd-title">${esc(a.label)}</span></span>`,
+      hint: "Ir",
+      label: a.label,
+      run: a.run,
+    };
+  }
+
   function openCmdPalette() {
     if (!$("#auth-gate")?.classList.contains("hidden")) return;
     const el = $("#cmd-modal");
     if (!el) return;
+    ctx.closeAccountMenu?.(false);
+    cmdOpener = document.activeElement;
     el.classList.remove("hidden");
     el.setAttribute("aria-hidden", "false");
     const inp = $("#cmd-input");
@@ -100,94 +217,122 @@ window.MiLibrotecaFeatures = (function () {
     renderCmdResults("");
   }
 
-  function closeCmdPalette() {
+  function closeCmdPalette({ restoreFocus = true } = {}) {
     const el = $("#cmd-modal");
-    if (!el) return;
+    if (!el || el.classList.contains("hidden")) return;
     el.classList.add("hidden");
     el.setAttribute("aria-hidden", "true");
+    cmdSeq++;
+    if (restoreFocus && cmdOpener?.isConnected && cmdOpener !== document.body) cmdOpener.focus({ preventScroll: true });
   }
 
   let cmdSearchTimer = null;
+  let cmdOpener = null;
   async function renderCmdResults(qRaw) {
     const seq = ++cmdSeq;
-    const q = (qRaw || "").trim().toLowerCase();
+    const raw = (qRaw || "").trim();
+    const q = fold(raw);
     const books = ctx.getBooks();
-    const series = (ctx.getAnalytics().series || []);
-    const items = [];
+    const groups = [];
 
-    // 1. Matching books
-    const bHits = books.filter(b => {
-      if (!q) return b.shelf === "read";
-      return `${b.title} ${b.author} ${b.primary_genre || ""}`.toLowerCase().includes(q);
-    }).slice(0, q ? 8 : 6);
+    if (!q) {
+      const reading = books.filter(b => b.shelf === "currently-reading").slice(0, 4);
+      const recent = books.filter(b => b.shelf === "read" && b.date_read)
+        .sort((a, b) => String(b.date_read).localeCompare(String(a.date_read))).slice(0, 3);
+      if (reading.length) groups.push(["Leyendo ahora", reading.map(b => bookOption(b))]);
+      if (recent.length) groups.push(["Terminados hace poco", recent.map(b => bookOption(b))]);
+      const suggested = new Set(["Añadir libro", "Importar lecturas", "Ver las citas", "Ver el diario", "Ir a Descubrir", "Ir a Estadísticas"]);
+      groups.push(["Acciones", cmdActions().filter(a => suggested.has(a.label)).slice(0, 4).map(actionOption)]);
+    } else {
+      const bookHits = books
+        .map(b => ({ b, title: fold(b.title), hay: fold(`${b.title} ${b.author} ${b.series_name || ""}`) }))
+        .filter(x => x.hay.includes(q))
+        .sort((x, y) => (y.title.startsWith(q) - x.title.startsWith(q)) || (y.title.includes(q) - x.title.includes(q)))
+        .slice(0, 5)
+        .map(x => bookOption(x.b, q));
+      if (bookHits.length) groups.push(["Libros", bookHits]);
 
-    bHits.forEach(b => {
-      items.push({
-        kind: "Libro",
-        title: b.title,
-        sub: `${b.author}${b.decimal_rating ? `, ${b.decimal_rating}` : ""}${b.highlight_count ? ` (${b.highlight_count} citas)` : ""}`,
-        action: () => { closeCmdPalette(); ctx.openBook(b.id); },
+      const authors = new Map();
+      books.forEach(b => {
+        if (!b.author) return;
+        const a = authors.get(b.author) || { name: b.author, total: 0, read: 0 };
+        a.total++;
+        if (b.shelf === "read") a.read++;
+        authors.set(b.author, a);
       });
-    });
+      const authorHits = [...authors.values()].filter(a => fold(a.name).includes(q))
+        .sort((x, y) => y.total - x.total).slice(0, 3)
+        .map(a => ({
+          html: `${cmdIcon("author")}<span class="cmd-text"><span class="cmd-title">${markMatch(a.name, q)}</span>
+            <span class="cmd-sub"><span class="cmd-num">${a.total} ${a.total === 1 ? "libro" : "libros"} · ${a.read} ${a.read === 1 ? "leído" : "leídos"}</span></span></span>`,
+          hint: "Ver sus libros",
+          label: a.name,
+          run: () => ctx.filterByAuthor?.(a.name),
+        }));
+      if (authorHits.length) groups.push(["Autores", authorHits]);
 
-    // 2. Matching series
-    if (q) {
-      series.filter(s => `${s.name} ${s.author}`.toLowerCase().includes(q)).slice(0, 3).forEach(s => {
-        items.push({
-          kind: "Saga",
-          title: s.name,
-          sub: `${s.read}/${s.total} leídos — ${s.author}`,
-          action: () => {
-            closeCmdPalette();
-            document.querySelector('.nav-tab[data-view="discover"]')?.click();
-          },
-        });
-      });
-    }
+      const actionHits = cmdActions().filter(a => fold(`${a.label} ${a.keys}`).includes(q)).slice(0, 4).map(actionOption);
 
-    // 3. FTS5 highlights if query >= 3 chars
-    if (q.length >= 3 && books.some(b => b.highlight_count)) {
-      try {
-        const res = await fetch(`/api/highlights?q=${encodeURIComponent(q)}&limit=5`);
-        if (seq !== cmdSeq) return;
-        if (res.ok) {
-          const data = await res.json();
+      if (q.length >= 3 && books.some(b => b.highlight_count)) {
+        try {
+          const res = await fetch(`/api/highlights?q=${encodeURIComponent(raw)}&limit=3`);
           if (seq !== cmdSeq) return;
-          (data.items || []).forEach(h => {
-            items.push({
-              kind: "Cita",
-              title: `“${(h.quote || "").slice(0, 95)}${(h.quote || "").length > 95 ? "…" : ""}”`,
-              sub: `${h.book_title} — ${h.book_author}${h.page_number ? `, Pág. ${h.page_number}` : ""}`,
-              action: () => { closeCmdPalette(); ctx.openBook(h.book_id); },
-            });
-          });
-        }
-      } catch (_) {}
+          if (res.ok) {
+            const data = await res.json();
+            if (seq !== cmdSeq) return;
+            const quoteHits = (data.items || []).map(h => ({
+              html: `${cmdIcon("quote")}<span class="cmd-text"><span class="cmd-quote">${quoteSnippet(h.quote, q)}</span>
+                <span class="cmd-sub">${esc(h.book_title)}${h.page_number ? ` · <span class="cmd-num">pág. ${esc(h.page_number)}</span>` : ""}</span></span>`,
+              hint: "Abrir",
+              label: h.quote,
+              run: () => ctx.openBook(h.book_id),
+            }));
+            if (quoteHits.length) groups.push(["Citas", quoteHits]);
+          }
+        } catch (_) {}
+      }
+      if (actionHits.length) groups.push(["Acciones", actionHits]);
     }
 
     if (seq !== cmdSeq) return;
-    cmdResults = items;
+    cmdResults = groups.flatMap(([, items]) => items);
     cmdActiveIdx = 0;
     const listEl = $("#cmd-results");
-    if (!items.length) {
-      listEl.innerHTML = `<div class="muted" style="padding:18px;text-align:center">Sin resultados para «${esc(qRaw)}»</div>`;
+    $("#cmd-count").textContent = raw ? `${cmdResults.length} ${cmdResults.length === 1 ? "resultado" : "resultados"}` : "";
+    if (!cmdResults.length) {
+      listEl.innerHTML = `<div class="cmd-empty"><strong>Nada para «${esc(raw)}»</strong>Prueba con el título, el autor o una frase de una cita.</div>`;
+      $("#cmd-input").removeAttribute("aria-activedescendant");
       return;
     }
-    listEl.innerHTML = items.map((it, i) => `
-      <div class="cmd-item ${i === 0 ? "active" : ""}" data-idx="${i}">
-        <span class="cmd-kind">${esc(it.kind)}</span>
-        <div class="cmd-text">
-          <div class="cmd-title">${esc(it.title)}</div>
-          <div class="cmd-sub">${esc(it.sub)}</div>
-        </div>
-      </div>
-    `).join("");
+    let n = 0;
+    listEl.innerHTML = groups.map(([title, items], g) => `
+      <div class="cmd-group" role="group" aria-labelledby="cmd-g${g}">
+        <div class="cmd-group-title" id="cmd-g${g}">${esc(title)}</div>
+        ${items.map(it => {
+          const i = n++;
+          return `<div class="cmd-item" role="option" id="cmd-opt-${i}" data-idx="${i}" aria-selected="false">
+            ${it.html}<span class="cmd-hint" aria-hidden="true">${esc(it.hint)}<kbd class="kbd-key">↵</kbd></span></div>`;
+        }).join("")}
+      </div>`).join("");
     listEl.querySelectorAll(".cmd-item").forEach(el => {
-      el.addEventListener("click", () => {
+      el.addEventListener("click", () => runCmd(parseInt(el.dataset.idx, 10)));
+      el.addEventListener("mousemove", () => {
         const idx = parseInt(el.dataset.idx, 10);
-        if (cmdResults[idx]) cmdResults[idx].action();
+        if (idx !== cmdActiveIdx) {
+          cmdActiveIdx = idx;
+          updateCmdSelection(false);
+        }
       });
     });
+    updateCmdSelection(false);
+  }
+
+  function runCmd(idx) {
+    const item = cmdResults[idx];
+    if (!item) return;
+    // El foco vuelve al botón que abrió la búsqueda; si la acción abre un diálogo, este lo toma.
+    closeCmdPalette();
+    item.run();
   }
 
   function closeTopFeatureModal() {
@@ -212,11 +357,12 @@ window.MiLibrotecaFeatures = (function () {
 
   function bindCommandPalette() {
     $("#btn-cmd-open")?.addEventListener("click", openCmdPalette);
-    $("#btn-cmd-close")?.addEventListener("click", closeCmdPalette);
-    $("#cmd-backdrop")?.addEventListener("click", closeCmdPalette);
+    $("#btn-cmd-close")?.addEventListener("click", () => closeCmdPalette());
+    $("#btn-cmd-cancel")?.addEventListener("click", () => closeCmdPalette());
+    $("#cmd-backdrop")?.addEventListener("click", () => closeCmdPalette());
     document.addEventListener("keydown", e => {
       if ($("dialog[open]") || document.body.classList.contains("access-pending")) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if ($("#cmd-modal")?.classList.contains("hidden")) openCmdPalette();
         else closeCmdPalette();
@@ -226,9 +372,26 @@ window.MiLibrotecaFeatures = (function () {
     if (!inp) return;
     inp.addEventListener("input", () => {
       clearTimeout(cmdSearchTimer);
-      cmdSearchTimer = setTimeout(() => renderCmdResults(inp.value), 120);
+      cmdSearchTimer = setTimeout(() => {
+        cmdSearchTimer = null;
+        renderCmdResults(inp.value);
+      }, 120);
     });
     inp.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCmdPalette();
+        return;
+      }
+      if (e.key === "Enter" && cmdSearchTimer) {
+        // Intro antes de que termine la espera: se busca ya y se abre el primer resultado.
+        e.preventDefault();
+        clearTimeout(cmdSearchTimer);
+        cmdSearchTimer = null;
+        renderCmdResults(inp.value).then(() => runCmd(0));
+        return;
+      }
       if (!cmdResults.length) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -240,16 +403,19 @@ window.MiLibrotecaFeatures = (function () {
         updateCmdSelection();
       } else if (e.key === "Enter") {
         e.preventDefault();
-        cmdResults[cmdActiveIdx]?.action();
+        runCmd(cmdActiveIdx);
       }
     });
   }
 
-  function updateCmdSelection() {
+  function updateCmdSelection(scroll = true) {
     $$("#cmd-results .cmd-item").forEach((el, idx) => {
-      el.classList.toggle("active", idx === cmdActiveIdx);
-      if (idx === cmdActiveIdx) el.scrollIntoView({ block: "nearest" });
+      const isAct = idx === cmdActiveIdx;
+      el.classList.toggle("active", isAct);
+      el.setAttribute("aria-selected", String(isAct));
+      if (isAct && scroll) el.scrollIntoView({ block: "nearest" });
     });
+    $("#cmd-input").setAttribute("aria-activedescendant", `cmd-opt-${cmdActiveIdx}`);
   }
 
   /* =========================================================================

@@ -37,7 +37,8 @@
     meta: null,
     taxonomy: { genres: [], non_fiction_genres: [] },
     readingGoals: {},
-    activeView: "library",
+    activeView: "home",
+    lastProfileView: "library",
     viewMode: "grid",
     selectedBooks: new Set(),
     libraryVersion: 0,
@@ -96,11 +97,115 @@
     return !!state.auth?.can_write && !!state.canWriteLibrary && !state.viewingOther;
   }
 
-  function closeMobileMenu() {
-    const menu = $("#topbar-secondary");
-    const btn = $("#btn-mobile-more");
-    if (menu) menu.classList.remove("is-open");
-    if (btn) btn.setAttribute("aria-expanded", "false");
+  /* ---------- Navegación principal (paso 1.1) ---------- */
+  const PROFILE_VIEWS = new Set(["library", "quotes", "year"]);
+  const navForView = view => PROFILE_VIEWS.has(view) ? "profile" : view;
+
+  function moveNavIndicator() {
+    const nav = $("#nav-main");
+    const ind = nav?.querySelector(".nav-ind");
+    const tab = nav?.querySelector(".nav-tab.active");
+    if (!ind) return;
+    if (!tab || !tab.offsetWidth) {
+      ind.style.opacity = "0";
+      return;
+    }
+    const mobile = window.matchMedia("(max-width: 768px)").matches;
+    const width = mobile ? 24 : Math.max(0, tab.offsetWidth - 24);
+    const left = tab.offsetLeft + (tab.offsetWidth - width) / 2;
+    ind.style.opacity = "1";
+    ind.style.width = width + "px";
+    ind.style.transform = `translateX(${left}px)`;
+  }
+
+  function setTheme(theme) {
+    const next = theme === "paper" ? "paper" : "ink";
+    document.documentElement.setAttribute("data-theme", next);
+    syncThemeColorMeta(next);
+    $$("#theme-toggle [data-theme-set]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.themeSet === next)));
+    try { localStorage.setItem("milibroteca_theme", next); } catch (_) {}
+    if (state.activeView === "analytics") {
+      window.LibraryAnalytics?.render(state.books, state.analytics, openBookDetail);
+    } else {
+      clearTimeout(state.analyticsRenderTimer);
+      state.analyticsRenderTimer = null;
+      state.analyticsRendered = false;
+    }
+    window.BookDive?.onThemeChange();
+  }
+
+  function currentTheme() {
+    const cur = document.documentElement.getAttribute("data-theme") || "ink";
+    return cur === "paper" || cur === "light" ? "paper" : "ink";
+  }
+
+  const accountItems = () => $$("#account-menu .menu-item").filter(el => el.getClientRects().length);
+
+  function openAccountMenu({ focusLast = false } = {}) {
+    const menu = $("#account-menu");
+    if (!menu || menu.classList.contains("is-open")) return;
+    window.MiLibrotecaFeatures?.closeTopFeatureModal?.();
+    menu.classList.add("is-open");
+    $("#account-scrim")?.classList.add("is-open");
+    $("#btn-account-menu").setAttribute("aria-expanded", "true");
+    const items = accountItems();
+    (focusLast ? items.at(-1) : items[0])?.focus({ preventScroll: true });
+  }
+
+  function closeAccountMenu(returnFocus = false) {
+    const menu = $("#account-menu");
+    if (!menu?.classList.contains("is-open")) return false;
+    menu.classList.remove("is-open");
+    $("#account-scrim")?.classList.remove("is-open");
+    $("#btn-account-menu").setAttribute("aria-expanded", "false");
+    if (returnFocus) $("#btn-account-menu").focus({ preventScroll: true });
+    return true;
+  }
+
+  function bindAccountMenu() {
+    const btn = $("#btn-account-menu");
+    const menu = $("#account-menu");
+    btn.addEventListener("click", () => (menu.classList.contains("is-open") ? closeAccountMenu(true) : openAccountMenu()));
+    btn.addEventListener("keydown", e => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        openAccountMenu({ focusLast: e.key === "ArrowUp" });
+      }
+    });
+    menu.addEventListener("keydown", e => {
+      const items = accountItems();
+      const i = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        items[(i + step + items.length) % items.length]?.focus();
+      } else if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        (e.key === "Home" ? items[0] : items.at(-1))?.focus();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAccountMenu(true);
+      } else if (e.key === "Tab") {
+        closeAccountMenu(false);
+      }
+    });
+    // Las acciones del menú abren su propio diálogo: el menú se cierra antes.
+    menu.addEventListener("click", e => {
+      if (e.target.closest(".menu-item")) closeAccountMenu(false);
+    });
+    $("#account-scrim").addEventListener("click", () => closeAccountMenu(true));
+    document.addEventListener("pointerdown", e => {
+      if (menu.classList.contains("is-open") && !e.target.closest("#account-menu, #btn-account-menu")) closeAccountMenu(false);
+    });
+    $$("#theme-toggle [data-theme-set]").forEach(b => b.addEventListener("click", () => setTheme(b.dataset.themeSet)));
+  }
+
+  function filterLibraryByAuthor(author) {
+    $("#lib-search").value = author;
+    $("#f-shelf").value = "all";
+    renderLibrary();
+    switchView("library");
   }
 
   function syncThemeColorMeta(theme) {
@@ -690,6 +795,7 @@
     const raw = (window.location.hash || "").replace(/^#/, "");
     if (!raw) {
       if (state.activeBook) closeBookModal({ skipHash: true });
+      if (state.activeView !== "home") switchView("home", { skipHash: true });
       return;
     }
     state.suppressHashSync = true;
@@ -709,8 +815,8 @@
       }
       if (state.activeBook) closeBookModal({ skipHash: true });
       const [viewPart, queryPart] = raw.split("?", 2);
-      const validViews = new Set(["library", "discover", "quotes", "analytics", "year"]);
-      let view = validViews.has(viewPart) ? viewPart : "library";
+      const validViews = new Set(["home", "library", "discover", "quotes", "analytics", "year"]);
+      let view = validViews.has(viewPart) ? viewPart : "home";
       let scrollTarget = null;
       if (!validViews.has(viewPart)) {
         const resolved = resolveAnchorRoute(viewPart, validViews);
@@ -764,6 +870,7 @@
     const resolvedTheme = (savedTheme === "paper" || savedTheme === "light") ? "paper" : "ink";
     document.documentElement.setAttribute("data-theme", resolvedTheme);
     syncThemeColorMeta(resolvedTheme);
+    $$("#theme-toggle [data-theme-set]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.themeSet === resolvedTheme)));
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -788,6 +895,11 @@
         buildCoverImgHtml,
         canWrite,
         navigateToQuotesByTag,
+        navigate: view => switchView(view),
+        filterByAuthor: filterLibraryByAuthor,
+        getTheme: currentTheme,
+        setTheme,
+        closeAccountMenu,
       });
     }
 
@@ -871,7 +983,6 @@
     const readBooks = state.books.filter(b => b.shelf === "read");
 
     const ownerName = state.libraryOwner?.display_name || state.libraryOwner?.username || "";
-    $("#brand-sub").textContent = state.libraryOwner?.username ? "@" + state.libraryOwner.username : "";
     state.highlightCount = state.books.reduce((n, b) => n + (b.highlight_count || 0), 0);
     state.booksWithHighlights = state.books.filter(b => b.highlight_count > 0).length;
     const hasHighlights = state.highlightCount > 0;
@@ -883,11 +994,16 @@
     document.body.classList.toggle("no-hours", !state.books.some(b => b.reading_seconds));
     document.body.classList.toggle("empty-library", !state.books.length);
     $("#library-welcome").classList.toggle("hidden", state.books.length > 0 || !canWrite());
-    $(".nav-tab[data-view=quotes]").classList.toggle("hidden", !state.hasQuotes);
-    $(".nav-tab[data-view=quotes] .nav-tab-label").textContent = hasHighlights ? "Citas" : "Diario";
-    $(".nav-tab[data-view=analytics]").classList.toggle("hidden", !state.hasStats);
-    $(".nav-tab[data-view=year]").classList.toggle("hidden", !state.hasStats);
-    $(".nav-tab[data-view=year] .nav-tab-label").textContent = state.viewingOther ? "Su año" : "Tu año";
+    $(".profile-subtab[data-view=quotes]").classList.toggle("hidden", !state.hasQuotes);
+    $("#subtab-quotes-label").textContent = hasHighlights ? "Citas" : "Diario";
+    $(".nav-tab[data-nav=analytics]").classList.toggle("hidden", !state.hasStats);
+    $(".profile-subtab[data-view=year]").classList.toggle("hidden", !state.hasStats);
+    $("#subtab-year-label").textContent = state.viewingOther ? "Su año" : "Tu año";
+    $("#nav-profile-label").textContent = state.viewingOther ? "Perfil" : "Mi perfil";
+    $("#home-title").textContent = state.viewingOther && ownerName ? `Biblioteca de ${ownerName}` : "Entre manos";
+    $("#home-lead").textContent = state.viewingOther
+      ? "Lo que está leyendo y lo último que ha terminado."
+      : "Lo que estás leyendo y lo último que has terminado.";
     const yearHeading = $("#view-year h1");
     if (yearHeading) {
       yearHeading.textContent = state.viewingOther && ownerName ? `Año de ${ownerName}` : "Tu año en libros";
@@ -926,7 +1042,9 @@
     updateMissingCoversBadge();
     renderKPIs();
     renderReadingNowStrip();
+    renderHomeRecent();
     renderLibrary();
+    updateNavState();
     if (state.activeView === "quotes") {
       if (!state.hasQuotes) switchView("library", { skipHash: true });
       else loadQuotes(true);
@@ -937,7 +1055,7 @@
     }
     if (state.activeView === "discover") {
       if (state.viewingOther) {
-        switchView("library", { skipHash: true });
+        switchView("home", { skipHash: true });
       } else {
         state.discoverVersion = state.libraryVersion;
         window.MiLibrotecaFeatures?.renderDiscoverView();
@@ -946,7 +1064,7 @@
     }
     if (state.activeView === "analytics") {
       if (!state.hasStats) {
-        switchView("library", { skipHash: true });
+        switchView("home", { skipHash: true });
       } else {
         state.analyticsRendered = true;
         state.lastAnalyticsCompact = window.innerWidth <= 640;
@@ -1117,6 +1235,7 @@
     const strip = $("#reading-now-strip");
     if (!strip) return;
     const current = state.books.filter(b => b.shelf === "currently-reading");
+    $("#home-reading-empty")?.classList.toggle("hidden", current.length > 0);
     if (!current.length) {
       strip.classList.add("hidden");
       strip.innerHTML = "";
@@ -1124,9 +1243,6 @@
     }
     strip.classList.remove("hidden");
     strip.innerHTML = `
-      <div class="reading-now-head">
-        <span class="section-label">Leyendo ahora (${current.length})</span>
-      </div>
       <div class="reading-now-list">
         ${current.map(b => {
           const pct = readingPercent(b);
@@ -1159,6 +1275,18 @@
         }
       });
     });
+  }
+
+  // Inicio provisional (paso 1.1): los últimos libros terminados, hasta el Inicio del paso 1.2.
+  function renderHomeRecent() {
+    const grid = $("#home-recent");
+    if (!grid) return;
+    const recent = state.books
+      .filter(b => b.shelf === "read" && b.date_read)
+      .sort((a, b) => String(b.date_read).localeCompare(String(a.date_read)))
+      .slice(0, 6);
+    $("#home-recent-block").classList.toggle("hidden", !recent.length);
+    grid.innerHTML = recent.map(renderPoster).join("");
   }
 
   function openGoalModal(year, currentTarget) {
@@ -2816,11 +2944,33 @@
   }
 
   /* ==================== NAVIGATION & EVENTS ==================== */
+  function updateNavState() {
+    const view = state.activeView;
+    const nav = navForView(view);
+    $$("#nav-main .nav-tab").forEach(t => {
+      const isAct = t.dataset.nav === nav;
+      t.classList.toggle("active", isAct);
+      if (isAct) t.setAttribute("aria-current", "page");
+      else t.removeAttribute("aria-current");
+    });
+    const subtabs = $$("#profile-subnav .profile-subtab");
+    subtabs.forEach(t => {
+      if (t.dataset.view === view) t.setAttribute("aria-current", "page");
+      else t.removeAttribute("aria-current");
+    });
+    // Una sola subpestaña visible no aporta nada: se oculta la barra.
+    const visibleSubtabs = subtabs.filter(t => !t.classList.contains("hidden")).length;
+    $("#profile-subnav").classList.toggle("hidden", nav !== "profile" || visibleSubtabs < 2);
+    moveNavIndicator();
+  }
+
   function switchView(viewName, { skipHash = false, scrollTarget = null, instantScroll = false, skipQuotesLoad = false } = {}) {
-    closeMobileMenu();
+    closeAccountMenu(false);
     if (viewName === "quotes" && !state.hasQuotes) viewName = "library";
-    if (viewName === "discover" && state.viewingOther) viewName = "library";
-    if ((viewName === "analytics" || viewName === "year") && !state.hasStats) viewName = "library";
+    if (viewName === "discover" && state.viewingOther) viewName = "home";
+    if (viewName === "analytics" && !state.hasStats) viewName = "home";
+    if (viewName === "year" && !state.hasStats) viewName = "library";
+    if (PROFILE_VIEWS.has(viewName)) state.lastProfileView = viewName;
     const prevView = state.activeView;
     if (prevView === "analytics" && viewName !== "analytics" && state.analyticsRenderTimer) {
       clearTimeout(state.analyticsRenderTimer);
@@ -2830,12 +2980,8 @@
     state.activeView = viewName;
     state.pendingScrollTarget = scrollTarget || null;
     state.pendingScrollInstant = !!instantScroll;
-    $$(".nav-tab").forEach(t => {
-      const isAct = t.dataset.view === viewName;
-      t.classList.toggle("active", isAct);
-      t.setAttribute("aria-selected", String(isAct));
-    });
     $$(".view").forEach(v => v.classList.toggle("active", v.id === `view-${viewName}`));
+    updateNavState();
     if ((prevView !== viewName || window.innerWidth <= 768) && !scrollTarget) {
       window.scrollTo(0, 0);
     }
@@ -2902,53 +3048,18 @@
       if (state.auth?.can_read && !document.body.classList.contains("access-pending")) applyRouteFromHash();
     });
 
-    $$(".nav-tab").forEach(btn => btn.addEventListener("click", () => switchView(btn.dataset.view)));
-    $("#brand-home").addEventListener("click", () => switchView("library"));
-    $("#brand-home").addEventListener("keydown", e => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        switchView("library");
-      }
-    });
+    $$("#nav-main .nav-tab").forEach(btn => btn.addEventListener("click", () => {
+      const nav = btn.dataset.nav;
+      switchView(nav === "profile" ? state.lastProfileView : nav);
+    }));
+    $$("#profile-subnav .profile-subtab").forEach(btn => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+    $("#brand-home").addEventListener("click", () => switchView("home"));
+    $("#btn-home-library").addEventListener("click", () => switchView("library"));
+    $("#btn-library-start").addEventListener("click", () => switchView("home"));
+    document.fonts?.ready.then(moveNavIndicator);
 
     // Hardcover Diff & Sync modal is handled by MiLibrotecaFeatures on #btn-hc-pull
-
-    $("#theme-toggle").addEventListener("click", () => {
-      const cur = document.documentElement.getAttribute("data-theme") || "ink";
-      const next = (cur === "paper" || cur === "light") ? "ink" : "paper";
-      document.documentElement.setAttribute("data-theme", next);
-      syncThemeColorMeta(next);
-      try { localStorage.setItem("milibroteca_theme", next); } catch (_) {}
-      if (state.activeView === "analytics") {
-        window.LibraryAnalytics.render(state.books, state.analytics, openBookDetail);
-      } else {
-        clearTimeout(state.analyticsRenderTimer);
-        state.analyticsRenderTimer = null;
-        state.analyticsRendered = false;
-      }
-      window.BookDive?.onThemeChange();
-    });
-
-    // Mobile secondary actions popover
-    $("#btn-mobile-more")?.addEventListener("click", e => {
-      e.stopPropagation();
-      const menu = $("#topbar-secondary");
-      const btn = $("#btn-mobile-more");
-      if (!menu || !btn) return;
-      const willOpen = !menu.classList.contains("is-open");
-      menu.classList.toggle("is-open", willOpen);
-      btn.setAttribute("aria-expanded", String(willOpen));
-    });
-    $("#topbar-secondary")?.addEventListener("click", e => {
-      if (e.target.closest("button")) closeMobileMenu();
-    });
-    document.addEventListener("click", e => {
-      const menu = $("#topbar-secondary");
-      if (!menu || !menu.classList.contains("is-open")) return;
-      if (!e.target.closest("#topbar-secondary") && !e.target.closest("#btn-mobile-more")) {
-        closeMobileMenu();
-      }
-    });
+    bindAccountMenu();
 
     // Advanced filters toggle
     const filterToggle = $("#btn-toggle-filters");
@@ -2973,17 +3084,19 @@
     });
 
     // Delegated click & keyboard open for library grid and table (avoids rebinding hundreds of listeners)
-    $("#library-grid")?.addEventListener("click", e => {
-      const card = e.target.closest(".book-card[data-book]");
-      if (card) openBookDetail(card.dataset.book);
-    });
-    $("#library-grid")?.addEventListener("keydown", e => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-      const card = e.target.closest(".book-card[data-book]");
-      if (card) {
-        e.preventDefault();
-        openBookDetail(card.dataset.book);
-      }
+    ["#library-grid", "#home-recent"].forEach(sel => {
+      $(sel)?.addEventListener("click", e => {
+        const card = e.target.closest(".book-card[data-book]");
+        if (card) openBookDetail(card.dataset.book);
+      });
+      $(sel)?.addEventListener("keydown", e => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const card = e.target.closest(".book-card[data-book]");
+        if (card) {
+          e.preventDefault();
+          openBookDetail(card.dataset.book);
+        }
+      });
     });
     bindCatalogIndex();
     $("#view-quotes").addEventListener("click", e => {
@@ -3143,7 +3256,7 @@
 
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
-        closeMobileMenu();
+        if (closeAccountMenu(true)) return;
         if (window.MiLibrotecaFeatures?.closeTopFeatureModal?.()) return;
         if (!$("#add-book-modal")?.classList.contains("hidden")) closeAddBookModal();
         else if (!$("#goal-modal")?.classList.contains("hidden")) closeGoalModal();
@@ -3154,7 +3267,7 @@
     // Resize ECharts cleanly (re-render if crossing mobile/desktop chart layout)
     let resizeTimer;
     window.addEventListener("resize", () => {
-      if (window.innerWidth > 768) closeMobileMenu();
+      moveNavIndicator();
       if (state.activeView !== "analytics") return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {

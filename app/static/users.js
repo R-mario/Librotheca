@@ -201,6 +201,28 @@ window.LibraryAccounts = (() => {
     $("#access-retry").onclick = () => location.reload();
   }
 
+  const GUEST_ICON = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="7" r="3.25"/><path d="M3.75 17c.6-3 3.1-4.75 6.25-4.75s5.65 1.75 6.25 4.75"/></svg>`;
+
+  // Cabecera del menú de cuenta y avatar de la barra (paso 1.1).
+  function renderAccountIdentity(viewing) {
+    const user = auth.user;
+    const name = user ? (user.display_name || user.username) : "Visitante";
+    const initial = user ? Array.from(name.trim())[0]?.toLocaleUpperCase("es") || "?" : "";
+    ["#account-avatar", "#account-avatar-lg"].forEach(sel => {
+      const el = $(sel);
+      el.classList.toggle("is-guest", !user);
+      if (user) el.textContent = initial;
+      else el.innerHTML = GUEST_ICON;
+    });
+    $("#account-name").textContent = name;
+    $("#account-user").textContent = user ? "@" + user.username + (auth.can_manage_users ? " · admin" : "") : "";
+    show($("#account-user"), !!user);
+    const label = user ? `Cuenta y ajustes de ${name}` : "Ajustes y acceso";
+    $("#btn-account-menu").setAttribute("aria-label", label);
+    $("#btn-account-menu").title = label;
+    document.body.classList.toggle("is-guest", !user && !viewing);
+  }
+
   function configureUI() {
     const viewing = isViewingOther();
     const effectiveWrite = !!auth.can_write && !viewing;
@@ -212,16 +234,14 @@ window.LibraryAccounts = (() => {
     show($("#btn-pipeline-open"), !!auth.pipeline && !viewing);
     show($("#btn-hc-pull"), !!auth.hardcover && !viewing);
     show($("#manage-users"), !!auth.can_manage_users);
-    $("#manage-users").textContent = auth.needs_admin_setup ? "Crear cuenta principal" : "Usuarios e invitaciones";
+    $("#manage-users-label").textContent = auth.needs_admin_setup ? "Crear cuenta principal" : "Usuarios e invitaciones";
     show($("#btn-account"), !!auth.user && auth.can_write);
     show($("#btn-profiles"), hasOtherProfiles || viewing || (auth.user?.library_public && pubs.length > 0));
     show($("#btn-auth-action"), auth.authenticated || auth.login_available);
-    show($("#readonly-badge"), !effectiveWrite && !viewing);
+    show($("#readonly-badge"), !auth.user || (!effectiveWrite && !viewing));
     $("#btn-auth-label").textContent = auth.authenticated ? "Cerrar sesión" : "Entrar";
-    $("#btn-auth-action").title = $("#btn-auth-label").textContent;
-    $("#btn-mobile-more").title = auth.user ? auth.user.display_name + " · Mi cuenta" : "Más opciones";
-    $("#btn-mobile-more").setAttribute("aria-label", $("#btn-mobile-more").title);
-    $("#btn-account").textContent = auth.user ? "Mi cuenta · @" + auth.user.username : "Mi cuenta";
+    $("#btn-auth-action").classList.toggle("is-login", !auth.authenticated);
+    renderAccountIdentity(viewing);
     $("#btn-auth-action").onclick = async () => {
       if (!auth.authenticated) return showGate(auth.accounts_enabled ? "login" : "legacy");
       try {

@@ -1,5 +1,6 @@
 """Optional Chromium walkthrough, with a temporary server and no external requests."""
 import os
+import re
 import struct
 
 from http_fixture import TestServer
@@ -45,7 +46,7 @@ def import_books(page, reviews):
 
 
 def check_catalog(page):
-    expect(page.locator(".book-card .rating-stars-num")).to_have_text(["5,0", "4,0"])
+    expect(page.locator("#library-grid .book-card .rating-stars-num")).to_have_text(["5,0", "4,0"])
     page.locator("#btn-table-mode").click()
     rows = page.locator("#library-table-body tr")
     expect(rows).to_have_count(3)
@@ -127,8 +128,47 @@ def check_year(page, reviews):
     page.locator("#wrapped-close").click()
 
 
+def check_shell(page):
+    """Paso 1.1: Inicio provisional, Ctrl K agrupado y menú de cuenta con teclado."""
+    page.locator("[data-nav=home]").click()
+    expect(page.locator("#view-home")).to_be_visible()
+    expect(page.locator("#home-recent .book-card")).to_have_count(2)
+    expect(page.locator("[data-nav=home]")).to_have_attribute("aria-current", "page")
+    page.locator("[data-nav=profile]").click()
+    expect(page.locator("#profile-subnav")).to_be_visible()
+    page.keyboard.press("Control+k")
+    expect(page.locator("#cmd-input")).to_be_focused()
+    page.keyboard.type("hérbert")
+    expect(page.locator(".cmd-group-title")).to_have_text(["Libros", "Autores"])
+    author = page.locator(".cmd-group", has_text="Autores").locator(".cmd-item")
+    expect(author).to_contain_text("2 libros · 1 leído")
+    author.click()
+    expect(page.locator("#view-library")).to_be_visible()
+    expect(page.locator("#lib-search")).to_have_value("Frank Herbert")
+    expect(page.locator("#library-grid .book-card")).to_have_count(2)
+    page.locator("#lib-search").fill("")
+    page.locator("#btn-cmd-open").click()
+    page.keyboard.type("papel")
+    expect(page.locator(".cmd-item.active")).to_contain_text("Cambiar a Papel")
+    page.keyboard.press("Enter")
+    expect(page.locator("html")).to_have_attribute("data-theme", "paper")
+    expect(page.locator("#btn-cmd-open")).to_be_focused()
+    page.locator("#btn-account-menu").click()
+    expect(page.locator("#btn-import")).to_be_focused()
+    page.keyboard.press("End")
+    expect(page.locator("#btn-auth-action")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#btn-account-menu")).to_be_focused()
+    expect(page.locator("#account-menu")).not_to_have_class(re.compile(r"\bis-open\b"))
+    page.locator("#btn-account-menu").click()
+    page.locator("[data-theme-set=ink]").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "ink")
+    page.keyboard.press("Escape")
+    check_screen(page)
+
+
 def check_discovery(page):
-    page.locator("[data-view=discover]").click()
+    page.locator("[data-nav=discover]").click()
     expect(page.locator(".pick-lead h2")).to_contain_text("La mano izquierda")
     page.locator(".recommend-tab[data-source=general]").click()
     page.locator("#pick-query").fill("El mesías de Dune")
@@ -139,7 +179,7 @@ def check_discovery(page):
 
 
 def add_quote(page, text):
-    page.locator("#btn-mobile-more").click()
+    page.locator("#btn-account-menu").click()
     page.locator("#btn-import").click()
     page.locator("#more-imports summary").click()
     page.locator("#annotation-source").select_option("ebook")
@@ -195,7 +235,8 @@ def verify():
         check_catalog(page)
         check_year(page, reviews=True)
         check_discovery(page)
-        page.locator("#btn-mobile-more").click()
+        check_shell(page)
+        page.locator("#btn-account-menu").click()
         page.locator("#manage-users").click()
         page.locator("#btn-invite").click()
         invite = page.locator("#invite-list input").input_value()
@@ -210,7 +251,10 @@ def verify():
         create_account(page, "segundo")
         expect(other.locator("#library-welcome")).to_be_visible()
         expect(other.locator("#library-grid .book-card")).to_have_count(0)
-        page.locator("#theme-toggle").click()
+        expect(page.locator("#nav-main")).to_have_css("position", "fixed")
+        page.locator("#btn-account-menu").click()
+        page.locator("[data-theme-set=paper]").click()
+        page.keyboard.press("Escape")
         import_books(page, reviews=False)
         check_catalog(page)
         check_year(page, reviews=False)
