@@ -2,6 +2,13 @@
 
 Registro corto de lo decidido y por qué. Añade una entrada nueva arriba cada vez que se descarte o se fije algo importante.
 
+## 2026-12 — Nivola · controles del paso 0.2
+- **El botón principal es petróleo y hay uno por vista.** El acento es el único color de marca y gana fuerza si se usa poco. El botón neutro de alto contraste (papel sobre tinta) se queda como `.btn-contrast` para casos fuera del flujo de lectura.
+- **El slider de progreso usa un pulgar de cinta**, como el marcapáginas del símbolo Bruma con cinta. Se descartaron la barra y el círculo por genéricos.
+- **El botón ghost va sin borde:** junto al secundario ya se distinguen, y el borde fino recargaba las barras de herramientas.
+- **El destructivo va en velo por defecto** y en rojo sólido solo en confirmaciones, para que el rojo no compita con el petróleo. En Tinta, el texto sobre rojo sólido es oscuro porque el blanco no llega a 4,5:1.
+- **Las notas se eligen con medias estrellas en vez de un campo numérico.** Es más rápido y táctil, y el dato guardado (`decimal_rating`) no cambia.
+
 ## 2026-12 — Importar antes que exportar
 La prioridad es traer datos de otras apps con mínima fricción (Goodreads hecho, StoryGraph en #17). Exportar a otras apps y la API personal se mantienen como extras opcionales de prioridad mínima: no interesa facilitar la salida, y cuesta lo mismo hacerlo más tarde.
 
