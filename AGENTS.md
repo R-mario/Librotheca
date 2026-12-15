@@ -11,3 +11,8 @@
 
 - Los pendientes viven en **GitHub Issues** (`gh issue list`), no en un TODO. El orden está en `ROADMAP.md`, lo terminado en `CHANGELOG.md` y lo descartado o decidido en `docs/decisiones.md`.
 - Al terminar una tarea: cerrar el issue (`Closes #N` en el commit) y añadir una línea a `CHANGELOG.md`. Las ideas nuevas se abren como issue con etiquetas de prioridad (`prio:*`) y de área.
+
+## Verificación en navegador
+
+- **Playwright + Chromium** están instalados en el usuario para `python3` (sin necesidad de entorno virtual): puedes ejecutar `python3 tests/verify_ui.py` o scripts puntuales con `playwright.sync_api` para comprobar UI, consola, layout y capturas en headless.
+- Si el usuario pide revisión interactiva en el navegador de T3 Code, están disponibles las herramientas `preview_*` (vía `tool_search`).
