@@ -10,10 +10,11 @@
 
 ## Estado actual
 
-- **Fase activa:** Fase 0 — Identidad, Sistema de Tokens y Componentes Base
+- **Fase activa:** Fase 1 — Navegación, Búsqueda Global y Nuevo `Inicio`
 - **Paso 0.1:** Aprobado y aplicado a la interfaz el 2026-12-15 (marca, fuentes, tokens de color y escala tipográfica).
 - **Paso 0.2:** Aprobado y aplicado el 2026-12-15 (botones, campos, casillas, chips, segmentados, slider de progreso, nota con medias estrellas y sombras de popover).
-- **Próximo paso:** `0.3 — Tarjetas uniformes, cita editorial y tabla índice`
+- **Paso 0.3:** Aprobado y aplicado el 2026-12-15 (tarjetas, cita editorial e índice de catálogo con una sola densidad amplia). Fase 0 completa.
+- **Próximo paso:** `1.1 — Shell de navegación (escritorio y móvil), menú de cuenta y Ctrl K`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
 ---
@@ -42,7 +43,7 @@
 ### Fase 0 — Identidad, Sistema de Tokens y Componentes Base
 - [x] **0.1** Identidad Nivola, Paleta Niebla & Azul Petróleo y Escala Tipográfica
 - [x] **0.2** Controles, Botones, Sliders, Inputs y Popovers
-- [ ] **0.3** Tarjetas Uniformes, Cita Editorial y Tabla Índice
+- [x] **0.3** Tarjetas Uniformes, Cita Editorial y Tabla Índice
 
 ### Fase 1 — Navegación (Shell), Búsqueda Global y Nuevo `Inicio`
 - [ ] **1.1** Shell de Navegación (Desktop + Móvil), Menú de Cuenta y `Ctrl K`
@@ -131,4 +132,19 @@ Se aprobó la maqueta con las cuatro recomendaciones:
 
 - **Alias retirados:** `--bg-card` y `--bg-elev` ya no existen; todo el CSS y el JS usan `--surface` y `--surface-raised`. `--bg-hover` se mantiene como escalón de hover.
 - **Pendiente para sus pasos:** el popover de filtros y el bottom sheet móvil de la maqueta se montan al rehacer el catálogo (2.2). El estado de carga con spinner en botones se añadirá cuando una vista lo necesite.
+
+### 2026-12-15 · Paso 0.3 · Tarjetas, cita e índice aprobados y aplicados
+
+Se mantiene **solo la tabla amplia**. En la maqueta, la compacta únicamente reducía el espacio y el tamaño de las portadas. El usuario pidió conservar una segunda densidad solo si ofrecía una diferencia mayor.
+
+| Pieza | Decisión |
+| --- | --- |
+| Tarjetas | Superficie del tema, borde uniforme de 1 px y radio de 12 px. El diario usa Hanken Grotesk 16/24 px y metadatos en IBM Plex Mono 13/20 px. |
+| Póster | Portada 2:3 con radio de 4 px, título y autor, nota personal con estrellas y cifra o avance con pista de 4 px y porcentaje. Relleno de 12 px en escritorio y 8 px en móvil. Al pasar el cursor o enfocar con teclado se eleva la superficie, se refuerza el borde y la portada sube 2 px. |
+| Cita | Newsreader 400 a 23 px (20 px hasta 720 px), interlineado 1,62 y comilla de apertura colgada. Marcador integrado en el texto en petróleo, ámbar, malva o rosa, con opción «Sin marcador». La referencia reúne portada, título y autor y abre la ficha. |
+| Índice | Miniatura de 32 × 48 px, 12 px de aire arriba y abajo. Libro, estado con icono, páginas y nota personal. Las dos cifras van a la derecha. Hasta 570 px el estado pasa bajo el autor y hasta 430 px la miniatura mide 24 × 36 px. |
+
+- La ordenación de las cabeceras y el selector de la biblioteca se sincronizan. Las casillas conservan la selección al ordenar. La casilla general afecta a los resultados visibles. Flechas para recorrer filas, Espacio para marcar e Intro para abrir la ficha. También se abre al pulsar la portada, el título o el autor.
+- El avance de los libros en curso toma el último dato numérico del diario visible para el lector y, si falta, el porcentaje de Kobo. El índice de la biblioteca recibe solo el porcentaje del diario. El texto se consulta en la ficha o en el diario.
+- El marcador se aplica a la cita completa, que es la unidad de subrayado guardada. Se conservan los colores de los registros existentes.
 

@@ -102,10 +102,11 @@ def check_api_endpoints():
         any_cover = next((b["cover_path"] for b in lib["books"] if b.get("cover_path")), None)
         if any_cover:
             # The sandbox owns its own cover directory, including for the owner.
+            covers = (Path(PROJECT_ROOT) / "assets" / "covers").resolve()
             source = (Path(PROJECT_ROOT) / any_cover).resolve()
-            assert source.is_relative_to(Path(PROJECT_ROOT) / "assets" / "covers")
+            assert source.is_relative_to(covers)
             expected = source.read_bytes()
-            copy = server.path / source.relative_to(PROJECT_ROOT)
+            copy = server.path / "assets" / "covers" / source.relative_to(covers)
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(expected)
             cover_url = base + "/" + "/".join(urllib.parse.quote(seg) for seg in any_cover.split("/"))

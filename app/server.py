@@ -661,7 +661,7 @@ def _compute_analytics(conn) -> dict:
     color_by_source = defaultdict(lambda: Counter())
     color_by_genre = defaultdict(lambda: Counter())
     for h in hls:
-        col = h.get("color") or "yellow"
+        col = h.get("color") or "none"
         src = h.get("source") or "kobo"
         gen = h.get("primary_genre") or "Otros"
         color_counts[col] += 1
@@ -1602,7 +1602,18 @@ class LibraryHandler(BaseHTTPRequestHandler):
             conn = _conn(ctx)
             try:
                 v_prefs = _visitor_profile_prefs(ctx)
-                books = [enrich_from_catalog(_row_to_book(r)) for r in conn.execute("SELECT * FROM books").fetchall()]
+                # El índice necesita solo el último avance numérico, nunca el texto del diario.
+                show_diary = v_prefs is None or v_prefs.get("show_diary", False)
+                rows = conn.execute("""
+                    SELECT b.*, CASE WHEN ? AND b.shelf = 'currently-reading' THEN (
+                        SELECT COALESCE(p.percent, 100.0 * p.page / NULLIF(b.pages, 0))
+                        FROM progress_updates p
+                        WHERE p.book_id = b.id AND (p.percent IS NOT NULL OR p.page IS NOT NULL)
+                        ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1
+                    ) END AS diary_percent
+                    FROM books b
+                """, (show_diary,))
+                books = [enrich_from_catalog(_row_to_book(r)) for r in rows]
                 for b in books:
                     b["cover_missing"] = _is_bad_cover(b.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
@@ -2158,7 +2169,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
                         where.append("highlights_fts MATCH ?")
                         params.append(fts_q)
 
-                if color:
+                if color == "red":
+                    where.append("h.color IN ('red', 'pink')")
+                elif color == "none":
+                    where.append("COALESCE(h.color, '') NOT IN ('red', 'pink', 'blue', 'green', 'yellow')")
+                elif color:
                     where.append("h.color = ?")
                     params.append(color)
                 if source:

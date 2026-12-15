@@ -39,6 +39,7 @@
     readingGoals: {},
     activeView: "library",
     viewMode: "grid",
+    selectedBooks: new Set(),
     libraryVersion: 0,
     discoverVersion: -1,
     analyticsRendered: false,
@@ -130,9 +131,7 @@
     const variation = Array.from(title || "").reduce((n, c) => n + c.codePointAt(0), 0) % 3;
     return `<span class="cover-fallback cloth-${variation}">
       <span class="cover-fallback-title">${esc(title)}</span>
-      <svg class="cover-imprint" aria-hidden="true" viewBox="0 0 90 40" fill="none" stroke="currentColor">
-        ${Array.from({ length: 5 }, (_, i) => `<path d="M4 ${8 + i * 5} Q25 ${2 + i * 5} 45 ${15 + i * 5} Q65 ${2 + i * 5} 86 ${8 + i * 5}" />`).join("")}
-      </svg>
+      <svg class="cover-imprint" aria-hidden="true" fill="currentColor"><use href="#nivola-mark"/></svg>
       <span class="cover-fallback-author">${esc(author || "")}</span>
     </span>`;
   }
@@ -196,25 +195,14 @@
       detailCover.innerHTML = buildCoverImgHtml(targetBook);
     }
 
-    // Update ONLY this single book's card in the library grid without touching any other cover
-    const card = $$("#library-grid .book-card").find(el => el.dataset.book === bookId);
-    if (card) {
-      if ($("#chk-no-cover")?.checked) {
-        card.remove();
-        const remaining = $$("#library-grid .book-card").length;
-        $("#lib-count").textContent = `${remaining} libro${remaining === 1 ? "" : "s"}`;
-      } else {
-        const wrap = card.querySelector(".cover-wrap");
-        if (wrap) wrap.innerHTML = buildCoverImgHtml(targetBook, { lazy: true });
-      }
-    }
-    if (state.viewMode === "table" && $("#chk-no-cover")?.checked) {
-      const tr = $$("#library-table-body tr").find(el => el.dataset.book === bookId);
-      if (tr) {
-        tr.remove();
-        const remaining = $$("#library-table-body tr").length;
-        $("#lib-count").textContent = `${remaining} libro${remaining === 1 ? "" : "s"}`;
-      }
+    // La portada nueva puede sacar el libro del filtro «Sin portada».
+    if ($("#chk-no-cover")?.checked) {
+      renderLibrary();
+    } else {
+      const selector = state.viewMode === "grid" ? "#library-grid .book-card" : "#library-table-body tr";
+      const item = $$(selector).find(el => el.dataset.book === bookId);
+      const cover = item?.querySelector(".cover-wrap, .book-thumb");
+      if (cover) cover.innerHTML = buildCoverImgHtml(targetBook, { lazy: true });
     }
     if (targetBook.shelf === "currently-reading") {
       renderReadingNowStrip();
@@ -360,10 +348,6 @@
     if (e.target instanceof HTMLInputElement && e.target.classList.contains("progress-range")) syncRangeFill(e.target);
   });
 
-  const ICO_SIG_QUOTE = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2.5h7v9.25L7 9.5l-3.5 2.25V2.5Z"/></svg>`;
-  const ICO_SIG_NOTE = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.75 2.25 11.75 4.25 5 11H3V9L9.75 2.25Z"/></svg>`;
-  const ICO_SIG_REVIEW = `<svg class="sig-ico" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.75h8M3 7h8M3 10.25h5.25"/></svg>`;
-
   function calcStarsFillPct(rating) {
     const v = Math.max(0, Math.min(5, Number(rating) || 0));
     if (v <= 0) return 0;
@@ -391,25 +375,6 @@
           <span class="rating-stars-fill" style="width:${pct}%">${FIVE_STARS_SVG}</span>
         </span>
         ${showValue ? `<span class="rating-stars-num">${esc(formatted)}</span>` : ""}
-      </span>
-    `;
-  }
-
-  function buildDeltaVisualHtml(delta) {
-    if (delta == null || !Number.isFinite(Number(delta))) return "—";
-    const d = Number(delta);
-    const isPos = d >= 0;
-    const magPct = Math.min(50, (Math.abs(d) / 1.5) * 50);
-    const barStyle = isPos
-      ? `left:50%;width:${magPct.toFixed(1)}%`
-      : `left:${(50 - magPct).toFixed(1)}%;width:${magPct.toFixed(1)}%`;
-    return `
-      <span class="delta-viz" title="Diferencia respecto a la media externa: ${isPos ? "+" : ""}${d.toFixed(2)}">
-        <span class="delta-bar-track" aria-hidden="true">
-          <span class="delta-bar-zero"></span>
-          <span class="delta-bar-fill ${isPos ? "is-pos" : "is-neg"}" style="${barStyle}"></span>
-        </span>
-        <span class="${isPos ? "delta-pos" : "delta-neg"}">${isPos ? "+" : ""}${d.toFixed(2)}</span>
       </span>
     `;
   }
@@ -629,11 +594,32 @@
   }
 
   function colorLabel(c) {
-    return { yellow: "Ámbar", green: "Malva", blue: "Petróleo", red: "Rosa", pink: "Rosa", none: "Sin color" }[c] || "Ámbar";
+    return { yellow: "Ámbar", green: "Malva", blue: "Petróleo", red: "Rosa", pink: "Rosa", none: "Sin marcador" }[c] || "Ámbar";
   }
 
-  function hlColorClass(c) {
-    return ["yellow", "green", "blue", "red", "pink"].includes(c) ? `hl-color-${c}` : "hl-color-yellow";
+  const highlightColors = ["yellow", "green", "blue", "red", "none"];
+
+  function markerColor(color) {
+    if (color === "pink") return "red";
+    return highlightColors.includes(color) ? color : "none";
+  }
+
+  function markerOptions(color = "yellow") {
+    return highlightColors.map(c =>
+      `<option value="${c}" ${markerColor(color) === c ? "selected" : ""}>${colorLabel(c)}</option>`
+    ).join("");
+  }
+
+  function editorialQuote(h) {
+    const color = markerColor(h.color);
+    const marked = color !== "none";
+    const quote = esc(h.quote);
+    const text = marked ? `<mark class="hl-color-${color}" title="${colorLabel(color)}">${quote}</mark>` : quote;
+    return `<blockquote class="hl-quote"><span class="quote-open">«</span>${text}»</blockquote>`;
+  }
+
+  function sourceBook(item) {
+    return bookByline({ id: item.book_id, title: item.book_title, author: item.book_author, cover_path: item.cover_path });
   }
 
   function sourceLabel(s) {
@@ -856,6 +842,7 @@
   async function reloadLibrary() {
     const data = await apiGet("/api/library");
     state.libraryVersion++;
+    if (state.libraryOwner?.id !== data.library_owner?.id) state.selectedBooks.clear();
     state.books = (data.books || []).map(b => ({
       ...b,
       _searchHay: `${b.title || ""} ${b.author || ""} ${b.publisher || ""} ${b.primary_genre || ""} ${b.my_review || ""} ${b.synopsis || ""} ${(b.custom_shelves || []).join(" ")}`.toLowerCase(),
@@ -1078,7 +1065,7 @@
       fillSelect(id, values || [], label);
       $(id).classList.toggle("hidden", !values?.length);
     }
-    const palette = Object.keys(colors.counts || {});
+    const palette = [...new Set(Object.keys(colors.counts || {}).map(markerColor))];
     $("#q-color-pills").classList.toggle("hidden", palette.length < 2);
     if (palette.length < 2 || !palette.includes(state.quotesColor)) state.quotesColor = "";
     $$("#q-color-pills button").forEach(el => {
@@ -1142,7 +1129,7 @@
       </div>
       <div class="reading-now-list">
         ${current.map(b => {
-          const pct = b.kobo_percent_read != null ? Math.round(b.kobo_percent_read) : null;
+          const pct = readingPercent(b);
           const coverHtml = buildCoverImgHtml(b, { lazy: true });
           return `
             <article class="reading-now-card" data-book="${esc(b.id)}" tabindex="0">
@@ -1290,6 +1277,7 @@
 
     const sorters = {
       date_desc: (a, b) => (b.date_read || b.date_added || "").localeCompare(a.date_read || a.date_added || ""),
+      rating_asc: (a, b) => (a.decimal_rating || a.my_rating || 6) - (b.decimal_rating || b.my_rating || 6),
       rating_desc: (a, b) => (b.decimal_rating || b.my_rating || 0) - (a.decimal_rating || a.my_rating || 0) || (getCommunityRating(b) || 0) - (getCommunityRating(a) || 0),
       highlights_desc: (a, b) => (b.highlight_count || 0) - (a.highlight_count || 0),
       density_desc: (a, b) => (b.highlight_density || 0) - (a.highlight_density || 0),
@@ -1300,9 +1288,89 @@
       contrarian_neg: (a, b) => (getEffectiveDelta(a) ?? 99) - (getEffectiveDelta(b) ?? 99),
       pub_asc: (a, b) => (a.original_pub_year || 9999) - (b.original_pub_year || 9999),
       title_asc: (a, b) => a.title.localeCompare(b.title, "es"),
+      title_desc: (a, b) => b.title.localeCompare(a.title, "es"),
+      shelf_asc: (a, b) => shelfLabel(a.shelf).localeCompare(shelfLabel(b.shelf), "es"),
+      shelf_desc: (a, b) => shelfLabel(b.shelf).localeCompare(shelfLabel(a.shelf), "es"),
     };
     list.sort(sorters[sort] || sorters.date_desc);
     return list;
+  }
+
+  const ratingNumber = new Intl.NumberFormat("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+
+  function readingPercent(b) {
+    const value = b.diary_percent ?? b.kobo_percent_read;
+    if (b.shelf !== "currently-reading" || value == null) return null;
+    return Math.max(0, Math.min(100, Math.round(value)));
+  }
+
+  function renderPoster(b) {
+    const pct = readingPercent(b);
+    const rating = b.decimal_rating || b.my_rating;
+    let reading = "";
+    if (pct != null) {
+      reading = `<div class="book-progress">
+        <span class="book-track"><span style="width:${pct}%"></span></span>${pct} %
+      </div>`;
+    } else if (rating) {
+      reading = buildRatingStarsHtml(rating, {
+        showValue: true, valueText: ratingNumber.format(rating), title: `Tu nota: ${formatRating(b)} / 5`,
+      });
+    }
+    return `
+      <article class="book-card" role="button" data-book="${esc(b.id)}" tabindex="0">
+        <div class="cover-wrap" aria-hidden="true">${buildCoverImgHtml(b, { lazy: true })}</div>
+        <div class="book-card-body">
+          <div class="book-title" title="${esc(b.title)}">${esc(b.title)}</div>
+          <div class="book-author" title="${esc(b.author)}">${esc(b.author)}</div>
+        </div>
+        ${reading}
+      </article>`;
+  }
+
+  function lineIcon(path) {
+    return `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`;
+  }
+
+  const shelfIcons = {
+    read: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12l3 3 5-6",
+    "currently-reading": "M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14",
+    "to-read": "M5 5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-5-7 5Z",
+    paused: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M9 8v8m6-8v8",
+    forgotten: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 8l8 8m0-8-8 8",
+  };
+
+  function bookByline(b) {
+    return `<button type="button" class="book-byline" data-book="${esc(b.id)}" title="Abrir ficha">
+      <span class="book-thumb" aria-hidden="true">${buildCoverImgHtml(b, { lazy: true })}</span>
+      <span><span class="byline-title">${esc(b.title)}</span><span class="byline-author">${esc(b.author)}</span></span>
+    </button>`;
+  }
+
+  function renderCatalogRow(b) {
+    const rating = b.decimal_rating || b.my_rating;
+    const status = `<span class="catalog-status" data-shelf="${esc(b.shelf)}">
+      ${lineIcon(shelfIcons[b.shelf] || shelfIcons["to-read"])}${esc(shelfLabel(b.shelf))}
+    </span>`;
+    return `<tr data-book="${esc(b.id)}">
+      <td class="catalog-check"><label><input type="checkbox" aria-label="Seleccionar ${esc(b.title)}"
+        ${state.selectedBooks.has(b.id) ? "checked" : ""} /></label></td>
+      <td>${bookByline(b)}<div class="catalog-mobile-status">${status}</div></td>
+      <td class="catalog-shelf">${status}</td>
+      <td class="num">${esc(b.pages || "—")}</td>
+      <td class="num">${rating ? ratingNumber.format(rating) : "—"}</td>
+    </tr>`;
+  }
+
+  function updateCatalogSelection() {
+    const total = $("#library-table-body").rows.length;
+    const count = state.selectedBooks.size;
+    const all = $("#catalog-all");
+    all.checked = total > 0 && count === total;
+    all.indeterminate = count > 0 && count < total;
+    $("#catalog-count").textContent = `${total} libro${total === 1 ? "" : "s"}` +
+      (count ? ` · ${count} seleccionado${count === 1 ? "" : "s"}` : "");
   }
 
   function renderLibrary() {
@@ -1310,101 +1378,74 @@
     const list = getFilteredBooks();
     $("#library-empty-result").classList.toggle("hidden", !!list.length || (!state.books.length && canWrite()));
     $("#lib-count").textContent = `${list.length} libro${list.length === 1 ? "" : "s"}`;
-
-    if (state.viewMode === "grid") {
-      $("#library-grid").classList.remove("hidden");
-      $("#library-table-wrap").classList.add("hidden");
-      $("#library-grid").innerHTML = list.map(b => {
-        const coverHtml = buildCoverImgHtml(b, { lazy: true });
-        const pctRead = b.shelf === "currently-reading" && b.kobo_percent_read != null
-          ? Math.max(0, Math.min(100, Math.round(b.kobo_percent_read)))
-          : null;
-        const progressHtml = pctRead != null
-          ? `<div class="cover-progress" title="Avance de lectura: ${pctRead} %"><div class="cover-progress-fill" style="width:${pctRead}%"></div></div>`
-          : "";
-
-        const ratingVal = b.decimal_rating || b.my_rating;
-        const commVal = getCommunityRating(b);
-        let ratingHtml = "";
-        if (ratingVal) {
-          const tipParts = [`Tu nota: ${formatRating(b)} / 5`];
-          if (commVal) tipParts.push(`Comunidad: ${commVal}`);
-          ratingHtml = buildRatingStarsHtml(ratingVal, { size: "md", title: tipParts.join(" · ") });
-        } else if (b.shelf === "to-read" && commVal) {
-          ratingHtml = buildRatingStarsHtml(commVal, {
-            size: "md",
-            community: true,
-            title: `Media comunidad: ${commVal} / 5`,
-          });
-        }
-
-        const yearText = b.date_read ? b.date_read.slice(0, 4) : "";
-        const hasRatingRow = !!(ratingHtml || yearText);
-
-        const signalItems = [];
-        if (b.highlight_count > 0) {
-          signalItems.push(`<span class="book-sig" title="${b.highlight_count} ${b.highlight_count === 1 ? "subrayado" : "subrayados"}">${ICO_SIG_QUOTE}<span>${b.highlight_count}</span></span>`);
-        }
-        if (b.note_count > 0) {
-          signalItems.push(`<span class="book-sig" title="${b.note_count} ${b.note_count === 1 ? "apunte" : "apuntes"}">${ICO_SIG_NOTE}<span>${b.note_count}</span></span>`);
-        }
-        if ((b.my_review || "").trim()) {
-          signalItems.push(`<span class="book-sig is-review" title="Tiene reseña propia">${ICO_SIG_REVIEW}</span>`);
-        }
-
-        const hasFoot = !!(b.primary_genre || signalItems.length);
-
-        return `
-          <article class="book-card" data-book="${esc(b.id)}" tabindex="0">
-            <div class="cover-wrap">${coverHtml}${progressHtml}</div>
-            <div class="book-card-body">
-              <div class="book-title" title="${esc(b.title)}">${esc(b.title)}</div>
-              <div class="book-author" title="${esc(b.author)}">${esc(b.author)}</div>
-              ${hasRatingRow ? `
-                <div class="book-rating-row">
-                  ${ratingHtml}
-                  ${yearText ? `<span class="book-year">${esc(yearText)}</span>` : ""}
-                </div>
-              ` : ""}
-              ${hasFoot ? `
-                <div class="book-meta-foot">
-                  ${b.primary_genre ? `<span class="book-meta-genre" title="${esc(b.primary_genre)}">${esc(b.primary_genre)}</span>` : ""}
-                  ${signalItems.length ? `<span class="book-signals">${signalItems.join("")}</span>` : ""}
-                </div>
-              ` : ""}
-            </div>
-          </article>
-        `;
-      }).join("");
-    } else {
-      $("#library-grid").classList.add("hidden");
-      $("#library-table-wrap").classList.remove("hidden");
-      $("#library-table-body").innerHTML = list.map(b => {
-        const effDelta = getEffectiveDelta(b);
-        const deltaHtml = buildDeltaVisualHtml(effDelta);
-        const ratingVal = b.decimal_rating || b.my_rating;
-        const commVal = getCommunityRating(b);
-        const ratingCellHtml = ratingVal
-          ? buildRatingStarsHtml(ratingVal, { size: "sm", title: `Tu nota: ${formatRating(b)} / 5` })
-          : (b.shelf === "to-read" && commVal
-            ? buildRatingStarsHtml(commVal, { size: "sm", community: true, title: `Media comunidad: ${commVal} / 5` })
-            : `<span class="muted">—</span>`);
-        const isSel = state.activeBook && state.activeBook.id === b.id;
-        return `
-          <tr data-book="${esc(b.id)}" tabindex="0" class="${isSel ? "is-selected" : ""}">
-            <td class="table-title">${esc(b.title)}</td>
-            <td class="muted">${esc(b.author)}</td>
-            <td class="table-genre">${esc(b.primary_genre || "—")}</td>
-            <td class="muted">${esc(b.platform || "—")}</td>
-            <td class="num table-rating-cell">${ratingCellHtml}</td>
-            <td class="num">${deltaHtml}</td>
-            <td class="num muted">${b.pages || "—"}</td>
-            <td class="num muted">${esc(b.date_read || "—")}</td>
-            <td class="num muted">${b.highlight_count || 0} / ${b.note_count || 0}</td>
-          </tr>
-        `;
-      }).join("");
+    const grid = state.viewMode === "grid";
+    $("#library-grid").classList.toggle("hidden", !grid);
+    $("#library-table-wrap").classList.toggle("hidden", grid || !list.length);
+    if (grid) {
+      $("#library-grid").innerHTML = list.map(renderPoster).join("");
+      return;
     }
+
+    const [key, dir] = $("#f-sort").value.split("_");
+    $$(".catalog-index th[data-sort]").forEach(th => {
+      const active = th.dataset.sort === key;
+      if (active) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
+      else th.removeAttribute("aria-sort");
+      const button = th.querySelector("button");
+      button.querySelector("svg")?.remove();
+      button.insertAdjacentHTML("beforeend", lineIcon(!active ? "m8 8 4-4 4 4m-8 8 4 4 4-4"
+        : dir === "asc" ? "M12 20V4m-6 6 6-6 6 6" : "M12 4v16m-6-6 6 6 6-6"));
+    });
+    state.selectedBooks = new Set(list.filter(b => state.selectedBooks.has(b.id)).map(b => b.id));
+    $("#library-table-body").innerHTML = list.map(renderCatalogRow).join("");
+    updateCatalogSelection();
+  }
+
+  function bindCatalogIndex() {
+    $$(".catalog-index th[data-sort]").forEach(th => {
+      th.querySelector("button").addEventListener("click", () => {
+        const key = th.dataset.sort;
+        const current = th.getAttribute("aria-sort");
+        const ascending = current ? current === "descending" : !th.classList.contains("num");
+        $("#f-sort").value = key + (ascending ? "_asc" : "_desc");
+        renderLibrary();
+      });
+    });
+    const body = $("#library-table-body");
+    $("#catalog-all").addEventListener("change", e => {
+      state.selectedBooks.clear();
+      for (const row of body.rows) {
+        row.querySelector("input").checked = e.target.checked;
+        if (e.target.checked) state.selectedBooks.add(row.dataset.book);
+      }
+      updateCatalogSelection();
+    });
+    body.addEventListener("change", e => {
+      const id = e.target.closest("tr").dataset.book;
+      if (e.target.checked) state.selectedBooks.add(id);
+      else state.selectedBooks.delete(id);
+      updateCatalogSelection();
+    });
+    body.addEventListener("click", e => {
+      const row = e.target.closest("tr");
+      if (!row || e.target.closest("label")) return;
+      if (e.target.closest(".book-byline")) return openBookDetail(row.dataset.book);
+      const input = row.querySelector("input");
+      input.focus({ preventScroll: true });
+      input.click();
+    });
+    body.addEventListener("keydown", e => {
+      const row = e.target.closest("tr");
+      if (!row) return;
+      if (e.key === "Enter" && e.target.matches("input")) {
+        e.preventDefault();
+        openBookDetail(row.dataset.book);
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = e.key === "ArrowUp" ? row.previousElementSibling : row.nextElementSibling;
+        next?.querySelector("input").focus();
+      }
+    });
   }
 
   /* ==================== BOOK DETAIL MODAL ==================== */
@@ -1569,7 +1610,7 @@
       : "";
 
     const filteredHls = hls.filter(h => {
-      if (state.detailFilterColor && h.color !== state.detailFilterColor) return false;
+      if (state.detailFilterColor && markerColor(h.color) !== state.detailFilterColor) return false;
       if (state.detailOnlyNotes && !(h.note || "").trim()) return false;
       if (state.detailSearch) {
         const q = state.detailSearch.toLowerCase();
@@ -1985,12 +2026,7 @@
             <div class="form-grid-3">
               <input type="number" name="page_number" placeholder="Página (ej. 142)" />
               <input type="text" name="chapter" placeholder="Capítulo (opcional)" />
-              <select name="color">
-                <option value="yellow">Ámbar</option>
-                <option value="green">Malva</option>
-                <option value="blue">Petróleo</option>
-                <option value="red">Rosa</option>
-              </select>
+              <select name="color" aria-label="Marcador">${markerOptions()}</select>
             </div>
             <div class="row-actions">
               <input type="text" name="tags" class="flex-1" placeholder="Etiquetas conceptuales (ej. conciencia, lenguaje)" />
@@ -2012,7 +2048,7 @@
             <div class="filter-row mt-12 mb-12">
               <input type="search" id="detail-hl-search" class="detail-hl-search" value="${esc(state.detailSearch)}" placeholder="Filtrar anotaciones de este libro" />
               <div class="color-pills">
-                ${["", "yellow", "green", "blue", "red"].map(c => `
+                ${["", ...highlightColors].map(c => `
                   <button type="button" class="color-pill detail-col-pill ${state.detailFilterColor === c ? "active" : ""}" data-color="${c}">
                     ${c ? `<span class="dot dot-${c}"></span>${colorLabel(c)}` : "Todos"}
                   </button>`).join("")}
@@ -2484,7 +2520,7 @@
     if (!b) return;
     const hls = b.highlights || [];
     const filteredHls = hls.filter(h => {
-      if (state.detailFilterColor && h.color !== state.detailFilterColor) return false;
+      if (state.detailFilterColor && markerColor(h.color) !== state.detailFilterColor) return false;
       if (state.detailOnlyNotes && !(h.note || "").trim()) return false;
       if (state.detailSearch) {
         const q = state.detailSearch.toLowerCase();
@@ -2609,7 +2645,7 @@
       cover_path: state.activeBook?.cover_path || "",
     };
     return `
-      <div class="hl-card ${hlColorClass(h.color)}">
+      <div class="hl-card hl-color-${markerColor(h.color)}">
         ${isEditing ? `
           <form class="inline-form form-edit-hl" data-hl="${esc(h.id)}" style="margin-top:0">
             <textarea name="quote" required>${esc(h.quote || "")}</textarea>
@@ -2617,9 +2653,7 @@
             <div class="form-grid-3">
               <input type="number" name="page_number" value="${h.page_number || ""}" placeholder="Página" />
               <input type="text" name="chapter" value="${esc(h.chapter || "")}" placeholder="Capítulo" />
-              <select name="color">
-                ${[["yellow", "Ámbar"], ["green", "Malva"], ["blue", "Petróleo"], ["red", "Rosa"]].map(([c, lbl]) => `<option value="${c}" ${h.color === c ? "selected" : ""}>${lbl}</option>`).join("")}
-              </select>
+              <select name="color" aria-label="Marcador">${markerOptions(h.color)}</select>
             </div>
             <div class="row-actions-end">
               <button type="button" class="btn-secondary btn-sm btn-cancel-edit-hl">Cancelar</button>
@@ -2627,7 +2661,7 @@
             </div>
           </form>
         ` : `
-          <div class="hl-quote">«${esc(h.quote)}»</div>
+          ${editorialQuote(h)}
           ${(h.note || "").trim() ? `
             <div class="hl-note">
               <span class="hl-note-label">Apunte personal</span>
@@ -2662,16 +2696,14 @@
         return;
       }
       $("#serendipity-content").innerHTML = `
-        <div class="serendipity-quote">«${esc(h.quote)}»</div>
-        ${(h.note || "").trim() ? `<div class="hl-note" style="margin-bottom:10px"><span class="hl-note-label">Apunte personal</span>${esc(h.note)}</div>` : ""}
+        ${editorialQuote(h)}
+        ${(h.note || "").trim() ? `<div class="hl-note"><span class="hl-note-label">Apunte personal</span>${esc(h.note)}</div>` : ""}
         <div class="hl-meta">
-          <a class="hl-book-link" id="serendipity-book-link">${esc(h.book_title)}</a>
-          <span>— ${esc(h.book_author)}</span>
+          ${sourceBook(h)}
           ${h.page_number ? `<span>Pág. ${h.page_number}${h.page_is_estimated ? " (est.)" : ""}</span>` : ""}
           ${h.created_at ? `<span>${esc(h.created_at.slice(0, 10))}</span>` : ""}
         </div>
       `;
-      $("#serendipity-book-link").addEventListener("click", () => openBookDetail(h.book_id));
     } catch (_) {
       state.serendipityQuote = null;
       if (shareBtn) shareBtn.disabled = true;
@@ -2696,19 +2728,20 @@
         state.quotesTotal = data.total || 0;
         $("#q-count").textContent = `${state.quotesTotal} entrada${state.quotesTotal === 1 ? "" : "s"} de diario`;
         $("#quotes-list").innerHTML = (data.items || []).map(p => `
-          <article class="hl-card hl-color-accent">
-            <div class="hl-quote">${(p.note_text || "").trim() ? esc(p.note_text) : '<span class="muted">Registro de progreso sin nota</span>'}</div>
+          <article class="hl-card diary-card">
+            <div class="diary-heading">
+              <span>${lineIcon("M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM2 7h4m-4 5h4m-4 5h4M10 8h6m-6 4h4")}${state.viewingOther ? "Diario" : "Mi diario"}</span>
+              <time>${esc((p.created_at || "").replace("T", " ").slice(0, 16))}</time>
+            </div>
+            <div class="prog-body">${(p.note_text || "").trim() ? esc(p.note_text) : '<span class="muted">Registro de progreso sin nota</span>'}</div>
             <div class="hl-meta">
-              <a class="hl-book-link" data-book="${esc(p.book_id)}">${esc(p.book_title)}</a>
-              <span>— ${esc(p.book_author)}</span>
+              ${sourceBook(p)}
               ${p.page != null ? `<span>Pág. ${p.page}</span>` : ""}
               ${p.percent != null ? `<span>${p.percent} %</span>` : ""}
-              ${p.created_at ? `<span>${esc(p.created_at.replace("T", " ").slice(0, 16))}</span>` : ""}
-              <span>${p.source === "goodreads_gdpr" ? "Goodreads" : "Diario"}</span>
+              ${p.source === "goodreads_gdpr" ? "<span>Goodreads</span>" : ""}
             </div>
           </article>
         `).join("") || `<p class="muted">No hay entradas que coincidan.</p>`;
-        $$("#quotes-list .hl-book-link").forEach(a => a.addEventListener("click", () => openBookDetail(a.dataset.book)));
         $("#btn-quotes-more").classList.add("hidden");
         return;
       }
@@ -2738,16 +2771,15 @@
         const pg = h.page_number ? `Pág. ${h.page_number}${h.page_is_estimated ? " (est.)" : ""}` : "";
         const dt = (h.created_at || "").replace("T", " ").slice(0, 16);
         return `
-          <article class="hl-card ${hlColorClass(h.color)}">
-            <div class="hl-quote">«${esc(h.quote)}»</div>
+          <article class="hl-card hl-color-${markerColor(h.color)}">
+            ${editorialQuote(h)}
             ${(h.note || "").trim() ? `
               <div class="hl-note">
                 <span class="hl-note-label">Apunte personal</span>
                 ${esc(h.note)}
               </div>` : ""}
             <div class="hl-meta">
-              <a class="hl-book-link" data-book="${esc(h.book_id)}">${esc(h.book_title)}</a>
-              <span>— ${esc(h.book_author)}</span>
+              ${sourceBook(h)}
               ${pg ? `<span>${pg}</span>` : ""}
               ${dt ? `<span>${esc(dt)}</span>` : ""}
               <span>${esc(sourceLabel(h.source))}</span>
@@ -2763,12 +2795,6 @@
         $("#quotes-list").insertAdjacentHTML("beforeend", html);
       }
 
-      $$("#quotes-list .hl-book-link").forEach(a => {
-        if (!a._bound) {
-          a._bound = true;
-          a.addEventListener("click", () => openBookDetail(a.dataset.book));
-        }
-      });
       window.MiLibrotecaFeatures?.bindHighlightActions($("#quotes-list"), info => {
         if (info?.kind === "favorite" && !$("#q-only-fav")?.checked) return;
         reloadLibrary().catch(() => {});
@@ -2959,17 +2985,10 @@
         openBookDetail(card.dataset.book);
       }
     });
-    $("#library-table-body")?.addEventListener("click", e => {
-      const tr = e.target.closest("tr[data-book]");
-      if (tr) openBookDetail(tr.dataset.book);
-    });
-    $("#library-table-body")?.addEventListener("keydown", e => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-      const tr = e.target.closest("tr[data-book]");
-      if (tr) {
-        e.preventDefault();
-        openBookDetail(tr.dataset.book);
-      }
+    bindCatalogIndex();
+    $("#view-quotes").addEventListener("click", e => {
+      const byline = e.target.closest(".book-byline");
+      if (byline) openBookDetail(byline.dataset.book);
     });
 
     // Add book modal

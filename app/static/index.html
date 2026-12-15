@@ -20,7 +20,7 @@
   <link rel="preload" href="/static/vendor/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/vendor/fonts/museomoderno-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
 </head>
 <body class="access-pending">
   <!-- Símbolo Nivola · Bruma con cinta (docs/rediseno-nivola/bruma-con-cinta.svg) -->
@@ -278,6 +278,7 @@
           <select id="f-sort" aria-label="Ordenar por">
             <option value="date_desc">Más recientes</option>
             <option value="rating_desc">Mejor puntuados</option>
+            <option value="rating_asc">Menor nota primero</option>
             <option value="highlights_desc">Más subrayados</option>
             <option value="density_desc">Mayor densidad / 100 p.</option>
             <option value="hours_desc">Más horas (Kobo)</option>
@@ -287,6 +288,9 @@
             <option value="contrarian_neg">Por debajo de la media (−Δ)</option>
             <option value="pub_asc">Publicación original</option>
             <option value="title_asc">Título A–Z</option>
+            <option value="title_desc">Título Z–A</option>
+            <option value="shelf_asc">Estado A–Z</option>
+            <option value="shelf_desc">Estado Z–A</option>
           </select>
 
           <div class="toolbar-meta-row">
@@ -385,23 +389,26 @@
 
       <p class="muted text-center hidden" id="library-empty-result">No hay libros que coincidan con los filtros.</p>
       <div id="library-grid" class="book-grid"></div>
-      <div id="library-table-wrap" class="table-wrap hidden">
-        <table class="book-table">
-          <thead>
-            <tr>
-              <th>Libro</th>
-              <th>Autor</th>
-              <th>Temática</th>
-              <th>Formato</th>
-              <th class="num">Nota</th>
-              <th class="num">Δ media</th>
-              <th class="num">Págs.</th>
-              <th class="num">Leído</th>
-              <th class="num">Citas / Notas</th>
-            </tr>
-          </thead>
-          <tbody id="library-table-body"></tbody>
-        </table>
+      <div id="library-table-wrap" class="hidden">
+        <div class="table-wrap">
+          <table class="book-table catalog-index" aria-label="Índice de catálogo">
+            <thead>
+              <tr>
+                <th scope="col" class="catalog-check"><label><input id="catalog-all" type="checkbox" aria-label="Seleccionar todos los libros visibles" /></label></th>
+                <th scope="col" data-sort="title"><button type="button">Libro</button></th>
+                <th scope="col" data-sort="shelf" class="catalog-shelf"><button type="button">Estado</button></th>
+                <th scope="col" data-sort="pages" class="num"><button type="button" aria-label="Páginas">Págs.</button></th>
+                <th scope="col" data-sort="rating" class="num"><button type="button">Nota</button></th>
+              </tr>
+            </thead>
+            <tbody id="library-table-body"></tbody>
+          </table>
+        </div>
+        <div class="catalog-foot">
+          <span id="catalog-count" role="status"></span>
+          <span><kbd class="kbd-key">↑</kbd> <kbd class="kbd-key">↓</kbd> Recorrer filas
+            <kbd class="kbd-key">Espacio</kbd> Seleccionar <kbd class="kbd-key">Intro</kbd> Abrir</span>
+        </div>
       </div>
     </section>
 
@@ -727,6 +734,7 @@
             <button type="button" class="color-pill" data-color="green"><span class="dot dot-green"></span>Malva</button>
             <button type="button" class="color-pill" data-color="blue"><span class="dot dot-blue"></span>Petróleo</button>
             <button type="button" class="color-pill" data-color="red"><span class="dot dot-red"></span>Rosa</button>
+            <button type="button" class="color-pill" data-color="none"><span class="dot dot-none"></span>Sin marcador</button>
           </div>
 
           <select id="q-source" aria-label="Fuente">
@@ -1811,6 +1819,6 @@
   <script src="/static/analytics.js?v=6"></script>
   <script src="/static/wrapped.js?v=2"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

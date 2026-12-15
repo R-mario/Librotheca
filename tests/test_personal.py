@@ -217,6 +217,7 @@ class TestAccounts(HttpTest):
         uid = self.call("auth/register", dict(READER, code=code), status=201, who=reader)["user"]["id"]
 
         # Add a highlight with a secret personal note and a diary entry on owner's book
+        self.call("books/test:1", {"shelf": "currently-reading", "pages": 200}, method="PATCH")
         self.call("books/test:1/highlights", {
             "quote": "Frase pública memorable",
             "note": "secretoexclusivo del margen",
@@ -225,6 +226,8 @@ class TestAccounts(HttpTest):
             "page": 42,
             "note_text": "Entrada privada del diario",
         }, status=201)
+        self.call("books/test:1/progress", {"note_text": "Solo una nota"}, status=201)
+        self.assertEqual(self.call("library")["books"][0]["diary_percent"], 21)
 
         # Admin cannot change another user's public_prefs
         self.call("admin/users/" + uid, {"public_prefs": {"show_diary": True}}, method="PATCH", status=403)
@@ -242,6 +245,7 @@ class TestAccounts(HttpTest):
         book = lib["books"][0]
         self.assertEqual(book["private_notes"], "")
         self.assertEqual(book["progress_count"], 0)
+        self.assertIsNone(book["diary_percent"])
         self.assertEqual(book["highlight_count"], 1)
         self.assertTrue(lib["analytics"])
 
