@@ -1,5 +1,5 @@
 /* Librotheca — Service Worker (PWA + caché ligera de archivos estáticos) */
-const CACHE_NAME = "librotheca-shell-v24";
+const CACHE_NAME = "librotheca-shell-v25";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
@@ -12,6 +12,7 @@ const SHELL_URLS = [
   "/static/features.js",
   "/static/analytics.js",
   "/static/icon.svg",
+  "/static/favicon.svg",
   "/static/vendor/fonts/fonts.css",
 ];
 
