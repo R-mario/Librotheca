@@ -72,10 +72,10 @@ Usa **una única rampa de neutros del mismo matiz frío-mineral** por tema (nunc
 - Negativo (error / abandonado): `#E05252` (Tinta) · `#B82E2E` (Papel)
 
 ### 3.2 Tipografía — Neo-grotesca con carácter
-- **Display / Titulares y marca:** `Bricolage Grotesque` (alternativa a validar en Fase 0: `Space Grotesk`). Pesos `400`, `500` y `600` máximo (prohibido `700–900`). Tracking negativo (`-0.02em` a `-0.03em`) solo desde `>= 40px`.
-- **Interfaz y cuerpo:** `Instrument Sans` o `Geist`. Pesos `400` y `500` (prohibidos trazos finos `< 400` en texto pequeño). Ancho máximo de lectura `< 75–80ch`.
-- **Citas textuales (uso exclusivo):** `Newsreader` o `Instrument Serif`, con comillas colgadas (`hanging-punctuation: first` o sangría negativa controlada) e interlineado `1.6–1.7`. Prohibido usar serif en botones, pestañas o etiquetas de UI.
-- **Cifras, códigos y metadatos:** `IBM Plex Mono` o `Geist Mono` con `font-variant-numeric: tabular-nums slashed-zero`.
+- **Display / Titulares y marca:** `MuseoModerno` en peso `500`, según la maqueta aprobada en el paso 0.1. Tracking negativo (`-0.02em` a `-0.03em`) solo desde `>= 40px`.
+- **Interfaz y cuerpo:** `Hanken Grotesk`. Pesos `400` y `500` (prohibidos trazos finos `< 400` en texto pequeño). Ancho máximo de lectura `< 75–80ch`.
+- **Citas textuales (uso exclusivo):** `Newsreader`, con comillas colgadas (`hanging-punctuation: first` o sangría negativa controlada) e interlineado `1.6–1.7`. Prohibido usar serif en botones, pestañas o etiquetas de UI.
+- **Cifras, códigos y metadatos:** `IBM Plex Mono` con `font-variant-numeric: tabular-nums slashed-zero`.
 - **Prohibiciones tipográficas:**
   - Prohibido `ALL CAPS` con tracking ancho en etiquetas o eyebrows (*sentence case* en toda la app).
   - Prohibido resaltar una palabra suelta en cursiva o color dentro de un titular.
