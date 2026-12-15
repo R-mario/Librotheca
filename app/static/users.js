@@ -718,7 +718,7 @@ window.LibraryAccounts = (() => {
           if (result.private_notes) counts.push(quantity(result.private_notes, "nota privada", "notas privadas"));
           if (result.duplicates) counts.push(quantity(result.duplicates, "repetida", "repetidas"));
           if (result.skipped) counts.push(result.skipped + " sin importar");
-          report.textContent = counts.join(" · ");
+          report.textContent = (isCsv && result.source ? (result.source === "storygraph" ? "StoryGraph" : "Goodreads") + ": " : "") + counts.join(" · ");
           if (result.undated) report.textContent += "\n" + quantity(result.undated, "libro sin fecha de lectura", "libros sin fecha de lectura") + " fuera del resumen anual.";
           if (result.unmatched?.length) report.textContent += "\nSin coincidencia para " + result.unmatched.join(", ") + ".";
           submit.disabled = !(result.imported || result.updated);

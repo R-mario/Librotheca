@@ -25,6 +25,12 @@ GOODREADS = """\ufeffBook Id;Title;Author;My Rating;Average Rating;Number of Pag
 104;La primera;Mar Ruiz;0;;;2024/01/21;;read;;;
 105;El último día;Mar Ruiz;3;;250;2025/03/19;;read;;;
 """
+STORYGRAPH = """Title,Authors,Contributors,ISBN/UID,Format,Read Status,Date Added,Last Date Read,Dates Read,Read Count,Moods,Pace,Character- or Plot-Driven?,Star Rating,Review,Content Warnings,Tags,Owned?
+Dune,Frank Herbert,,9780441013593,paperback,read,2024/01/01,2025/03/15,"2023/05/01-2023/05/20, 2025/03/01-2025/03/15",2,"adventurous, dark",slow,Plot,4.25,<p>Arena &amp; especia</p>,,favoritos,Yes
+Piranesi,"Susanna Clarke, Otro Autor",,9781635575637,digital,did-not-finish,2025/02/01,,,0,mysterious,medium,,,,,,No
+Circe,Madeline Miller,,,audio,paused,2025/04/01,,,0,,,,,,,,No
+Mañana,Gabrielle Zevin,,,,currently-reading,2025/05/01,,2025/05/02-,0,,fast,,,,,,No
+"""
 
 
 def zipped(name, contents):
@@ -322,6 +328,34 @@ class TestPersonalLibrary(HttpTest):
         self.assertEqual(after["decimal_rating"], 4.25)
         self.assertEqual(after["private_notes"], "Una nota solo mía")
         self.assertEqual(len(self.call("library")["books"]), 5)
+
+    def test_storygraph_import_detects_format_and_merges_with_goodreads(self):
+        self.import_csv()
+        preview = self.import_csv(STORYGRAPH, preview=True)
+        self.assertEqual((preview["source"], preview["imported"], preview["updated"]), ("storygraph", 3, 1))
+        self.assertEqual(preview["shelves"], {"read": 1, "forgotten": 1, "paused": 1, "currently-reading": 1})
+        self.import_csv(STORYGRAPH, include_reviews=False)
+        dune = self.call("books/goodreads:101")
+        self.assertEqual((dune["decimal_rating"], dune["my_rating"]), (4.25, 4))
+        self.assertEqual(dune["read_count"], 2)
+        self.assertEqual(dune["hc_moods"], ["adventurous", "dark"])
+        self.assertIn("storygraph", dune["sources"])
+        self.assertIn("ritmo-lento", dune["custom_shelves"])
+        self.assertEqual(dune["my_review"], "(4,5/5)\nMe gustó & mucho")  # reviews off: Goodreads text kept
+        res = self.import_csv(STORYGRAPH)
+        self.assertEqual((res["imported"], res["updated"]), (0, 4))
+        books = {b["title"]: b for b in self.call("library")["books"]}
+        self.assertEqual(len(books), 8)
+        self.assertEqual(self.call("books/goodreads:101")["my_review"], "Arena & especia")
+        self.assertEqual(books["Piranesi"]["shelf"], "forgotten")
+        self.assertEqual(books["Circe"]["shelf"], "paused")
+        self.assertEqual(books["Circe"]["platform"], "Audiolibro")
+        piranesi = self.call("books/" + books["Piranesi"]["id"])
+        self.assertEqual((piranesi["isbn13"], piranesi["additional_authors"]), ("9781635575637", "Otro Autor"))
+        manana = self.call("books/" + books["Mañana"]["id"])
+        self.assertEqual((manana["shelf"], manana["date_started"]), ("currently-reading", "2025-05-02"))
+        self.assertEqual(self.call("books/goodreads:101")["date_started"], "2025-03-01")
+        self.call("account/import-goodreads", {"csv_text": "Title,Pace\nDune,slow\n"}, status=400)
 
     def test_abandon_pause_and_resume_keep_reading_state(self):
         self.import_csv()
