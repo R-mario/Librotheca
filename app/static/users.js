@@ -770,5 +770,12 @@ window.LibraryAccounts = (() => {
     getViewingUser: () => ({ username: viewingUser, preview: previewMode, isViewingOther: isViewingOther() }),
     openProfile,
     updateProfileBanner,
+    isAuthenticated: () => Boolean(auth?.authenticated),
+    canRegister: () => Boolean(auth?.accounts_enabled && !auth?.strict_read_only),
+    openAccess: mode => {
+      if (!auth) return;
+      if (!auth.accounts_enabled) return showGate("legacy");
+      showGate(mode === "register" && !auth.strict_read_only ? "register" : "login");
+    },
   };
 })();

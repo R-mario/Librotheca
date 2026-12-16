@@ -3,6 +3,8 @@
 Registro de lo que ya está hecho, de lo más reciente a lo más antiguo. Lo pendiente vive en los [issues de GitHub](https://github.com/R-mario/Librotheca/issues) y el orden en [ROADMAP.md](ROADMAP.md).
 
 ## Sin publicar
+- **BookDive avisa en vez de quedarse mudo (#30):** ante un 401/403 (sesión caducada o biblioteca privada para invitados) «Libros parecidos», semillas, características y búsqueda muestran un aviso con **Crear cuenta** / **Entrar** que abre directamente el acceso (`LibraryAccounts.openAccess`).
+- **Seguridad HTTP:** cabecera `Content-Security-Policy` (scripts locales, OCR desde jsDelivr con worker `blob:` y WebAssembly, `img-src https:`, `frame-ancestors 'none'`); el selector de idioma del OCR deja de usar un `onclick` en línea. `Accept-Encoding` respeta los q-values (`gzip;q=0` ya no recibe gzip).
 - **Nivola · paso 1.1 aplicado (#6):** barra con cuatro destinos (Inicio, Descubrir, Estadísticas y Mi perfil) e indicador subrayado, barra inferior en móvil, Inicio provisional con lecturas en curso y últimos terminados, menú de cuenta con tema y utilidades según el rol, y paleta `Ctrl K` con libros, autores, citas y acciones.
 - **Nivola · paso 0.3 aplicado (#6):** tarjetas uniformes, póster con nota o avance, citas con marcador opcional y tabla amplia con miniaturas, ordenación, selección y navegación por teclado.
 - **Nivola · paso 0.2 aplicado (#6):** botones con jerarquía clara (petróleo uno por vista, neutro, secundario, ghost sin borde y destructivo en velo o sólido) a 32, 36 y 44 px; campos con foco petróleo; casillas, radios y chips propios; segmentados con resaltado que se desliza; slider de progreso con pulgar de cinta en el diario y al abandonar; nota con medias estrellas en lugar del campo numérico.

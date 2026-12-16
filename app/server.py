@@ -1010,6 +1010,51 @@ def _load_auth_config(args) -> dict:
     return load_auth_config(args, SECRETS_PATH, load_json)
 
 
+# Scripts y estilos locales; jsDelivr solo para el OCR (Tesseract.js carga su
+# worker como blob: y su núcleo WebAssembly y datos de idioma desde el CDN).
+# Las portadas pueden venir de cualquier origen HTTPS.
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'",
+    "worker-src 'self' blob:",
+    "connect-src 'self' https://cdn.jsdelivr.net",
+    "img-src 'self' data: blob: https:",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+])
+
+
+def accepts_gzip(accept_encoding: str) -> bool:
+    """True si Accept-Encoding admite gzip respetando q-values (gzip;q=0 lo rechaza)."""
+    explicit = None
+    wildcard = None
+    for part in (accept_encoding or "").split(","):
+        token, _, params = part.strip().partition(";")
+        token = token.strip().lower()
+        if not token:
+            continue
+        q = 1.0
+        for param in params.split(";"):
+            key, _, value = param.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    q = float(value.strip())
+                except ValueError:
+                    q = 0.0
+        if token in ("gzip", "x-gzip"):
+            explicit = q if explicit is None else max(explicit, q)
+        elif token == "*":
+            wildcard = q
+    if explicit is not None:
+        return explicit > 0
+    return wildcard is not None and wildcard > 0
+
+
 class LibraryHandler(BaseHTTPRequestHandler):
     def setup(self):
         try:
@@ -1023,10 +1068,10 @@ class LibraryHandler(BaseHTTPRequestHandler):
         pass
 
     def _accepts_gzip(self) -> bool:
-        ae = self.headers.get("Accept-Encoding") or ""
-        return "gzip" in ae.lower()
+        return accepts_gzip(self.headers.get("Accept-Encoding") or "")
 
     def _send_security_headers(self):
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
