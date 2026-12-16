@@ -782,5 +782,6 @@ window.NivolaHome = (() => {
     renderPulse();
   }
 
-  return { init, render, renderPulse };
+  // La ficha de libro reutiliza el mismo tono ambiental de la portada
+  return { init, render, renderPulse, ambient: img => (img?.naturalWidth ? extractAmbient(img) : MIST) };
 })();

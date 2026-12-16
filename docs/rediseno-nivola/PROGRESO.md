@@ -16,6 +16,7 @@
 - **Paso 0.3:** Aprobado y aplicado el 2026-12-15 (tarjetas, cita editorial e índice de catálogo con una sola densidad amplia). Fase 0 completa.
 - **Paso 1.1:** Aprobado y aplicado el 2026-12-15 (barra con cuatro destinos e indicador subrayado, menú de cuenta con el tema y paleta Ctrl K).
 - **Paso 1.2:** Aprobado (variante A · Revista) y aplicado el 2026-12-16 («Leyendo ahora» con velo de la portada y «Pulso del año»).
+- **Paso 2.3:** Adelantado a petición del usuario. Aprobado (variante B · Índice lateral) y aplicado el 2026-12-16: la ficha deja de ser un panel lateral y pasa a ser una página propia.
 - **Próximo paso:** `1.3 — Inicio: Feed de Actividad (futuro social), "Qué leer después" y Bienvenida`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
@@ -55,7 +56,7 @@
 ### Fase 2 — `Mi perfil`, Estanterías, Catálogo y Ficha de Libro
 - [ ] **2.1** Cabecera de `Mi perfil` y Estanterías Horizontales por Estado
 - [ ] **2.2** Catálogo `"Ver todo"` (Filtros en Popover/Sheet + Póster/Tabla) y Pestaña `Citas`
-- [ ] **2.3** Ficha de Libro (Drawer / Sheet con separación Sobre el libro / Mi lectura)
+- [x] **2.3** Ficha de Libro como página propia con índice lateral (separación Sobre el libro / Mi lectura)
 
 ### Fase 3 — `Descubrir` (Recomendaciones) y `Estadísticas`
 - [ ] **3.1** Vista `Descubrir` (3 flujos claros en lenguaje natural)
@@ -185,4 +186,19 @@ El usuario eligió la **variante A · Revista**: el libro que se lee ocupa dos t
 | Pulso · reto | Cifra de 40 px, una marca de 16 px por libro en dos filas (barra continua si el reto pasa de 60) y línea de ritmo: «a tu ritmo llegas» en positivo o «uno cada X días» en alerta, según la proyección al ritmo del año. Sin reto: lo leído y lo del año anterior, con «Ponerme un reto». El reto se cambia en línea con − y + y se guarda en `/api/goals`. |
 | Pulso · comparación | Solo si el año anterior tiene leídos. Frase con la diferencia a la misma fecha, último cambio de líder («Ibas por delante hasta julio») y páginas a la misma fecha. Gráfico acumulado de 320 × 148: año actual en petróleo hasta hoy, anterior en `--series-2`, etiquetas directas y detalle por mes al pasar el cursor. |
 | Pulso · Anuario | Abanico con las 3 mejor valoradas del año, recuento de libros, de cinco estrellas y de citas. Abre «Tu año» en ese año. Si el año actual aún no tiene leídos, enseña el anterior. |
+
+### 2026-12-16 · Paso 2.3 · Ficha de libro como página propia (adelantado)
+
+El usuario pidió que cada libro tuviera **su propia página en lugar del panel lateral**. En la maqueta se compararon dos composiciones y se eligió la **variante B · Índice lateral**. La variante A (Sobre el libro y Mi lectura en dos columnas, con pestañas en móvil) se descartó porque estrechaba la reseña y las anotaciones.
+
+| Pieza | Decisión |
+| --- | --- |
+| Navegación | La ruta sigue siendo `#book/<id>`, ahora como página dentro de `main` (`#view-book`) con la barra de navegación visible; el destino activo sigue siendo el de origen. «Volver» (con el nombre de la vista de origen) o Atrás del navegador regresan a esa vista en la misma posición de scroll. Pasar de un libro a otro reemplaza la entrada del historial, así Atrás vuelve siempre al origen. Esc ya no cierra la ficha. |
+| Anterior / siguiente | Flechas con «N / total» que recorren los libros visibles en la vista de origen, en su orden. Atajos `J` (siguiente) y `K` (anterior) fuera de los campos de texto. |
+| Cabecera | Velo de la portada a todo el ancho con el mismo algoritmo que «Leyendo ahora» (Tinta 30 % y pico 72 %, Papel 76 % y pico 80 %), gradiente radial de 8 paradas desde la esquina superior izquierda y fundido a `--bg` en 120 px. Portada de 220 px (160 px hasta 900 px, 148 px centrada en móvil). Antetítulo con saga o temática, título en MuseoModerno 44/48 (32/36 en móvil), autor subrayado que filtra la biblioteca y datos en IBM Plex Mono. |
+| Acciones rápidas | Estado en un menú (punto de color + texto; pausar y abandonar piden dónde lo dejaste, retomar pregunta por dónde seguir) y nota con medias estrellas que se guarda al momento. «Compartir» es el botón petróleo de la vista. El menú «Más acciones» reúne Actualizar portada, Sincronizar con Hardcover y Eliminar libro (solo los manuales). Quien solo mira ve el estado y la nota sin controles. |
+| Índice | Columna de 180 px, fija a 88 px del borde, con los grupos «Sobre el libro» y «Mi lectura» (o «Lectura de …»). Marca la sección en pantalla con fondo elevado y una raya petróleo de 2 px dentro del resaltado. Hasta 900 px pasa a una fila de chips desplazable y fija bajo la barra. |
+| Sobre el libro | Sinopsis (columna ancha) junto a «Ficha editorial» (autor, país, año, editorial, páginas, temática, tipo, saga, idioma, ISBN y ánimos de Hardcover) y «Comunidad» (notas con barra y votos, media, enlaces a Goodreads y Hardcover, reseñas de Goodreads y Libros parecidos). Las reseñas de Goodreads se despliegan a todo el ancho bajo las tarjetas. |
+| Separación | Línea rotulada «Lo de arriba es del libro · lo de abajo es tuyo» entre las dos zonas, con 48 px por encima (32 px en móvil). |
+| Mi lectura | Lectura (estado, fechas, formato, diferencia con la media y tiempo en Kobo en celdas de una sola rejilla, más «Editar ficha»), Reseña, Diario, Anotaciones y Notas privadas, con estados vacíos que explican qué poner. |
 

@@ -132,6 +132,10 @@
       state.analyticsRendered = false;
     }
     window.BookDive?.onThemeChange();
+    if (isBookPageOpen() && state.bookAmbient) {
+      const veil = $("#bk-veil");
+      if (veil) veil.style.background = veilBackground(state.bookAmbient);
+    }
   }
 
   function currentTheme() {
@@ -294,10 +298,11 @@
 
     if (!targetBook) return;
 
-    // Update ONLY the open book modal's cover
-    const detailCover = $("#modal-body .detail-cover");
+    // Solo la portada de la ficha abierta (y su velo)
+    const detailCover = $("#book-body .bk-cover");
     if (detailCover && state.activeBook && state.activeBook.id === bookId) {
       detailCover.innerHTML = buildCoverImgHtml(targetBook);
+      paintBookVeil();
     }
 
     // La portada nueva puede sacar el libro del filtro «Sin portada».
@@ -382,7 +387,7 @@
   const formatRatingValue = v => (v > 0 ? String(Math.round(v * 100) / 100).replace(".", ",") : "—");
 
   // Selector de nota: un input oculto guarda el valor para que FormData lo envíe igual que antes.
-  function mountRatingInput(el, value) {
+  function mountRatingInput(el, value, onChange = null) {
     if (!el) return;
     const name = el.dataset.name || "decimal_rating";
     const labelled = el.dataset.labelledby ? `aria-labelledby="${esc(el.dataset.labelledby)}"` : 'aria-label="Tu nota"';
@@ -408,13 +413,15 @@
       wordEl.textContent = ratingWord(v);
       starsEl.classList.toggle("is-preview", preview);
     };
-    const set = v => {
+    const set = (v, silent = false) => {
+      const prev = current;
       current = Math.max(0, Math.min(5, v));
       hidden.value = current ? String(current) : "";
       show(current);
       starsEl.setAttribute("aria-valuenow", String(current));
       starsEl.setAttribute("aria-valuetext", current ? `${formatRatingValue(current)} de 5, ${ratingWord(current)}` : "Sin nota");
       clearBtn.hidden = !current;
+      if (onChange && !silent && current !== prev) onChange(current);
     };
     // La mitad izquierda de cada estrella vale media
     const valueAt = x => {
@@ -436,7 +443,7 @@
       else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); set(0); }
     });
     clearBtn.addEventListener("click", () => { set(0); starsEl.focus(); });
-    set(current);
+    set(current, true);
   }
 
   // Última página conocida del diario (por fecha), para arrancar el slider ahí
@@ -747,7 +754,7 @@
   }
 
   function buildCurrentHash() {
-    if (state.activeBook && !$("#book-modal")?.classList.contains("hidden")) {
+    if (state.activeBook && isBookPageOpen()) {
       return `#book/${encodeURIComponent(state.activeBook.id)}`;
     }
     if (state.activeView === "year" && window.BookYear.selection()) return "#year?y=" + window.BookYear.selection();
@@ -1581,7 +1588,24 @@
     });
   }
 
-  /* ==================== BOOK DETAIL MODAL ==================== */
+  /* ==================== FICHA DE LIBRO (página propia, paso 2.3) ==================== */
+  const BOOK_ORIGIN_LABELS = { home: "Inicio", library: "Biblioteca", quotes: "Citas", discover: "Descubrir", analytics: "Estadísticas", year: "Tu año" };
+  const SHELF_ORDER = ["read", "currently-reading", "to-read", "paused", "forgotten"];
+
+  const isBookPageOpen = () => !$("#view-book")?.classList.contains("hidden");
+
+  // Libros visibles en la vista de origen, en orden, para pasar al anterior o al siguiente
+  function collectOriginList(viewName) {
+    const view = $(`#view-${viewName}`);
+    if (!view) return [];
+    const ids = [];
+    view.querySelectorAll("[data-book]").forEach(el => {
+      const id = el.dataset.book;
+      if (id && el.getClientRects().length && state.coverBooks.has(id) && !ids.includes(id)) ids.push(id);
+    });
+    return ids;
+  }
+
   async function openBookDetail(bookId, { skipHash = false } = {}) {
     const seq = ++state.bookDetailSeq;
     let book;
@@ -1594,30 +1618,221 @@
       return;
     }
     if (seq !== state.bookDetailSeq) return;
+    const wasOpen = isBookPageOpen();
+    const sameBook = wasOpen && state.activeBook?.id === book.id;
+    if (!wasOpen) {
+      closeAccountMenu(false);
+      state.bookReturn = {
+        view: state.activeView,
+        scroll: window.scrollY,
+        list: collectOriginList(state.activeView),
+        pushed: !skipHash,
+      };
+      if (!state.baseTitle) state.baseTitle = document.title;
+    }
     state.activeBook = book;
-    state.detailFilterColor = "";
-    state.detailOnlyNotes = false;
-    state.detailSearch = "";
-    state.editingHighlightId = null;
+    if (!sameBook) {
+      state.detailFilterColor = "";
+      state.detailOnlyNotes = false;
+      state.detailSearch = "";
+      state.editingHighlightId = null;
+    }
     renderBookModal();
-    const sheetTitle = $("#modal-sheet-title");
-    if (sheetTitle) sheetTitle.textContent = book.title || "Ficha de libro";
-    const sheet = $("#book-modal .modal-sheet");
-    if (sheet) sheet.scrollTop = 0;
-    $("#book-modal").classList.remove("hidden");
-    $("#book-modal").setAttribute("aria-hidden", "false");
-    document.body.style.overflow = "hidden";
+    $("#view-book").classList.remove("hidden");
+    document.body.classList.add("book-open");
+    $("#profile-subnav")?.classList.add("hidden");
+    document.title = `${book.title || "Ficha de libro"} · Nivola`;
+    if (!sameBook) window.scrollTo(0, 0);
+    // De un libro a otro se reemplaza la entrada del historial: Atrás vuelve siempre al origen
+    if (!skipHash) syncUrlHash(wasOpen);
+  }
+
+  function closeBookModal({ skipHash = false, restoreScroll = true } = {}) {
+    state.bookDetailSeq++;
+    const ret = state.bookReturn;
+    $("#view-book").classList.add("hidden");
+    document.body.classList.remove("book-open");
+    $("#book-body").innerHTML = "";
+    state.activeBook = null;
+    state.editingHighlightId = null;
+    state.bookReturn = null;
+    if (state.baseTitle) document.title = state.baseTitle;
+    updateNavState();
+    if (restoreScroll && ret) {
+      // Tras el cambio de vista que venga después (si vuelve a la misma), recupera la posición
+      requestAnimationFrame(() => {
+        if (state.activeView === ret.view && !isBookPageOpen()) window.scrollTo(0, ret.scroll);
+      });
+    }
     if (!skipHash) syncUrlHash(false);
   }
 
-  function closeBookModal({ skipHash = false } = {}) {
-    state.bookDetailSeq++;
-    $("#book-modal").classList.add("hidden");
-    $("#book-modal").setAttribute("aria-hidden", "true");
-    document.body.style.overflow = "";
-    state.activeBook = null;
-    state.editingHighlightId = null;
-    if (!skipHash) syncUrlHash(false);
+  function leaveBookPage() {
+    if (state.bookReturn?.pushed && history.length > 1) history.back();
+    else closeBookModal();
+  }
+
+  function stepBook(dir) {
+    const btn = $(dir < 0 ? "#btn-book-prev" : "#btn-book-next");
+    if (btn?.dataset.bookStep) openBookDetail(btn.dataset.bookStep);
+  }
+
+  function veilBackground(a) {
+    const paper = currentTheme() === "paper";
+    const s = Math.min(a.s, 0.55);
+    const h = a.h.toFixed(0);
+    const color = paper ? `hsl(${h} ${Math.min(s * 110, 52).toFixed(0)}% 76%)` : `hsl(${h} ${(s * 85).toFixed(0)}% 30%)`;
+    const peak = paper ? 0.8 : 0.72;
+    // Mismo gradiente suavizado de varias paradas que «Leyendo ahora», abierto a todo el ancho
+    const stops = [[0, 1], [14, 0.86], [28, 0.66], [42, 0.45], [56, 0.27], [70, 0.13], [84, 0.04], [100, 0]]
+      .map(([p, k]) => `color-mix(in srgb, ${color} ${Math.round(peak * k * 100)}%, transparent) ${p}%`).join(", ");
+    return `radial-gradient(120% 140% at 12% 0%, ${stops})`;
+  }
+
+  function paintBookVeil() {
+    const veil = $("#bk-veil");
+    const img = $("#book-body .bk-cover img");
+    if (!veil) return;
+    const paint = () => {
+      if (!veil.isConnected) return;
+      const a = window.NivolaHome?.ambient(img) || { h: 188, s: 0.22 };
+      state.bookAmbient = a;
+      veil.style.background = veilBackground(a);
+      veil.classList.add("on");
+    };
+    if (!img || img.complete) paint();
+    else {
+      img.addEventListener("load", paint, { once: true });
+      img.addEventListener("error", paint, { once: true });
+    }
+  }
+
+  function buildBookToc() {
+    const toc = $("#bk-toc");
+    if (!toc) return;
+    const groups = { book: "Sobre el libro", mine: $("#bk-zone-mine")?.textContent || "Mi lectura" };
+    const items = $$("#book-body [data-toc]").filter(el => !el.classList.contains("hidden"));
+    let html = "", group = "";
+    items.forEach(el => {
+      if (el.dataset.tocGroup !== group) {
+        group = el.dataset.tocGroup;
+        html += `<span class="bk-toc-group">${esc(groups[group] || "")}</span>`;
+      }
+      html += `<button type="button" class="bk-toc-link" data-target="${el.id}">${esc(el.dataset.toc)}</button>`;
+    });
+    toc.innerHTML = html;
+    toc.querySelectorAll(".bk-toc-link").forEach(link => link.addEventListener("click", () => {
+      const target = document.getElementById(link.dataset.target);
+      if (!target) return;
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    }));
+    syncBookToc();
+  }
+
+  // Marca en el índice la sección que se está leyendo
+  function syncBookToc() {
+    if (!isBookPageOpen()) return;
+    const links = $$("#bk-toc .bk-toc-link");
+    if (!links.length) return;
+    const line = (window.innerWidth <= 900 ? 132 : 112);
+    let current = links[0].dataset.target;
+    links.forEach(l => {
+      const el = document.getElementById(l.dataset.target);
+      if (el && el.getBoundingClientRect().top <= line) current = l.dataset.target;
+    });
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) current = links[links.length - 1].dataset.target;
+    links.forEach(l => {
+      const on = l.dataset.target === current;
+      if (on === l.classList.contains("is-current")) return;
+      l.classList.toggle("is-current", on);
+      if (on) {
+        l.setAttribute("aria-current", "location");
+        if (window.innerWidth <= 900) {
+          const toc = $("#bk-toc");
+          toc.scrollTo({ left: l.offsetLeft - 16, behavior: "smooth" });
+        }
+      } else l.removeAttribute("aria-current");
+    });
+  }
+
+  function closeBookMenus(except = null) {
+    $$("#book-body .bk-menu").forEach(menu => {
+      if (menu === except) return;
+      menu.classList.add("hidden");
+      menu.parentElement.querySelector("[aria-haspopup]")?.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  async function setShelfFromDetail(b, shelf) {
+    if (!shelf || shelf === b.shelf) return;
+    if (shelf === "paused" || shelf === "forgotten") {
+      const extra = await askStop(b, shelf === "paused" ? "pause" : "abandon");
+      if (extra) await changeShelf(b, shelf, extra);
+      return;
+    }
+    if (shelf === "currently-reading" && ["paused", "forgotten"].includes(b.shelf)) return resumeBook(b);
+    if (await changeShelf(b, shelf)) showToast(`Estado: ${shelfLabel(shelf)}`);
+  }
+
+  async function saveRatingFromDetail(b, value) {
+    try {
+      const res = await fetch(`/api/books/${encodeURIComponent(b.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decimal_rating: value || null }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        showToast(j.error || "No se pudo guardar la nota");
+        return;
+      }
+      showToast(value ? `Nota guardada: ${formatRatingValue(value)}` : "Nota quitada");
+      await reloadLibrary();
+      if (state.activeBook?.id === b.id) await openBookDetail(b.id, { skipHash: true });
+    } catch (_) {
+      showToast("Error de red al guardar la nota");
+    }
+  }
+
+  // Cabecera de la página: volver, pasar de libro, estado, nota, menús, índice y velo
+  function bindBookPageChrome(b) {
+    $("#btn-book-back")?.addEventListener("click", leaveBookPage);
+    $$("#book-body [data-book-step]").forEach(btn => btn.addEventListener("click", () => openBookDetail(btn.dataset.bookStep)));
+    $("#btn-book-author")?.addEventListener("click", () => {
+      closeBookModal({ skipHash: true, restoreScroll: false });
+      filterLibraryByAuthor(b.author || "");
+    });
+    $$("#book-body .bk-menu-wrap").forEach(wrap => {
+      const trigger = wrap.querySelector("[aria-haspopup]");
+      const menu = wrap.querySelector(".bk-menu");
+      trigger.addEventListener("click", e => {
+        e.stopPropagation();
+        const open = menu.classList.contains("hidden");
+        closeBookMenus(menu);
+        menu.classList.toggle("hidden", !open);
+        trigger.setAttribute("aria-expanded", String(open));
+        if (open) (menu.querySelector('[aria-checked="true"]') || menu.querySelector("button"))?.focus();
+      });
+      menu.addEventListener("keydown", e => {
+        const items = [...menu.querySelectorAll("button")];
+        const i = items.indexOf(document.activeElement);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+        } else if (e.key === "Escape") {
+          e.stopPropagation();
+          closeBookMenus();
+          trigger.focus();
+        }
+      });
+      menu.addEventListener("click", () => closeBookMenus());
+    });
+    $$("#menu-book-status [data-set-shelf]").forEach(item => item.addEventListener("click", () => setShelfFromDetail(b, item.dataset.setShelf)));
+    const heroRating = $("#bk-rating-input");
+    if (heroRating) mountRatingInput(heroRating, heroRating.dataset.value, v => saveRatingFromDetail(b, v));
+    buildBookToc();
+    paintBookVeil();
   }
 
   function buildHeatmapBar(hls) {
@@ -1808,171 +2023,209 @@
     const hasGoodreads = /^\d+$/.test(b.goodreads_id || "");
     const hasCommunity = community.length > 0 || hasGoodreads;
 
-    $("#modal-body").innerHTML = `
-      <!-- ==================== CABECERA: IDENTIDAD DEL LIBRO ==================== -->
-      <header class="detail-hero">
-        <div class="detail-cover-col">
-          <div class="detail-cover">${coverHtml}</div>
-          ${writable ? `
-          <button type="button" class="btn-secondary btn-sm detail-cover-btn" id="btn-refresh-book-cover" title="Buscar y descargar automáticamente una portada para este libro">
-            <svg class="ico" id="ico-book-cover-refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
-            </svg>
-            <span>Actualizar portada</span>
-          </button>` : ""}
-        </div>
+    const ownerName = state.viewingOther && state.libraryOwner ? (state.libraryOwner.display_name || state.libraryOwner.username) : "";
+    const personalTitle = ownerName ? `Lectura de ${esc(ownerName)}` : "Mi lectura";
+    const ratingValue = Number(b.decimal_rating || b.my_rating) || 0;
+    const ret = state.bookReturn;
+    const pagerIdx = ret?.list?.indexOf(b.id) ?? -1;
+    const prevId = pagerIdx > 0 ? ret.list[pagerIdx - 1] : "";
+    const nextId = pagerIdx >= 0 && pagerIdx < ret.list.length - 1 ? ret.list[pagerIdx + 1] : "";
+    const pagerTitle = id => esc(state.coverBooks.get(id)?.title || "");
+    const moreItems = [
+      writable ? `<button type="button" role="menuitem" class="menu-item" id="btn-refresh-book-cover"><svg class="ico" id="ico-book-cover-refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" /></svg><span>Actualizar portada</span></button>` : "",
+      writable && state.auth.hardcover && b.hc_book_id ? `<button type="button" role="menuitem" class="menu-item" id="btn-hc-sync-book">${esc(hcSyncLabel)}</button>` : "",
+      writable && isManualBook ? `<button type="button" role="menuitem" class="menu-item is-danger" id="btn-delete-book">Eliminar libro</button>` : "",
+    ].filter(Boolean);
+    const specRows = [
+      ["Autor", esc(b.author || "Autor desconocido")],
+      b.author_country ? ["País", esc(b.author_country)] : null,
+      b.original_pub_year ? ["Publicado", `<span class="mono">${esc(b.original_pub_year)}</span>`] : null,
+      (b.publisher || "").trim() ? ["Editorial", esc(b.publisher.trim())] : null,
+      b.pages ? ["Páginas", `<span class="mono">${b.pages}</span>`] : null,
+      b.primary_genre ? ["Temática", esc(b.primary_genre)] : null,
+      b.is_fiction != null ? ["Tipo", b.is_fiction === 0 ? "No ficción" : "Ficción"] : null,
+      (b.series_name || "").trim() ? ["Saga", `${esc(b.series_name)}${b.series_position != null ? ` <span class="mono">#${esc(b.series_position)}${b.series_total ? ` de ${esc(b.series_total)}` : ""}</span>` : ""}`] : null,
+      b.language ? ["Idioma", esc(b.language.toUpperCase())] : null,
+      (b.isbn13 || b.isbn) ? ["ISBN", `<span class="mono">${esc(b.isbn13 || b.isbn)}</span>`] : null,
+    ].filter(Boolean);
+    const heroFacts = [
+      b.original_pub_year ? esc(b.original_pub_year) : "",
+      b.pages ? `${b.pages} págs.` : "",
+      b.language ? esc(b.language.toUpperCase()) : "",
+      (b.publisher || "").trim() ? esc(b.publisher.trim()) : "",
+    ].filter(Boolean);
+    const eyebrow = (b.series_name || "").trim()
+      ? `${esc(b.series_name)}${b.series_position != null ? ` · #${esc(b.series_position)}${b.series_total ? ` de ${esc(b.series_total)}` : ""}` : ""}`
+      : [b.primary_genre ? esc(b.primary_genre) : "", b.is_fiction != null ? (b.is_fiction === 0 ? "No ficción" : "Ficción") : ""].filter(Boolean).join(" · ");
+    const chevron = d => `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}" /></svg>`;
+    const extIco = `<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.75A1.25 1.25 0 0 0 2.5 4.75v7.5A1.25 1.25 0 0 0 3.75 13.5h7.5a1.25 1.25 0 0 0 1.25-1.25V9.5M9.5 2.5h4v4M7 9l6.5-6.5" /></svg>`;
 
-        <div class="detail-heading-col">
-          ${seriesEyebrow}
-          <h2 class="detail-title">${esc(b.title)}</h2>
-          <div class="detail-author">${authorParts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>
-          <div class="detail-meta-line">${bookFacts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>
-          ${moodTags.length ? `<div class="detail-tags">${moodTags.join("")}</div>` : ""}
-          <div class="detail-ext-links">
-            <button type="button" class="ext-link-pill" id="btn-share-book-top" title="Compartir reseña o ficha del libro">
-              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 2.25v7.5M5 5.25 8 2.25l3 3M3 9.75v2.5A1.5 1.5 0 0 0 4.5 13.75h7a1.5 1.5 0 0 0 1.5-1.5v-2.5" />
-              </svg>
-              <span>Compartir</span>
-            </button>
-            <a class="ext-link-pill" target="_blank" rel="noopener" href="${esc(grReviewsUrl)}" title="Abrir página y reseñas de este libro en Goodreads">
-              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6.5 3.5H3.75A1.25 1.25 0 0 0 2.5 4.75v7.5A1.25 1.25 0 0 0 3.75 13.5h7.5a1.25 1.25 0 0 0 1.25-1.25V9.5M9.5 2.5h4v4M7 9l6.5-6.5" />
-              </svg>
-              <span>${b.goodreads_id ? "Goodreads" : "Buscar en Goodreads"}</span>
-            </a>
-            ${b.hc_slug ? `
-            <a class="ext-link-pill" target="_blank" rel="noopener" href="https://hardcover.app/books/${esc(b.hc_slug)}">
-              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6.5 3.5H3.75A1.25 1.25 0 0 0 2.5 4.75v7.5A1.25 1.25 0 0 0 3.75 13.5h7.5a1.25 1.25 0 0 0 1.25-1.25V9.5M9.5 2.5h4v4M7 9l6.5-6.5" />
-              </svg>
-              <span>Hardcover</span>
-            </a>` : ""}
-            <button type="button" class="ext-link-pill" id="btn-bookdive-neighbors" title="Explorar libros parecidos en BookDive">
-              <svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.25" />
-                <circle cx="3" cy="4" r="1.25" />
-                <circle cx="13" cy="4.5" r="1.25" />
-                <circle cx="12.5" cy="12.5" r="1.25" />
-                <path d="M6.2 6.6 4.1 4.9M9.9 6.8l2-1.4M9.5 9.6l2.1 2" />
-              </svg>
-              <span>Libros parecidos</span>
-            </button>
-          </div>
+    $("#book-body").innerHTML = `
+      <!-- ==================== CABECERA: IDENTIDAD DEL LIBRO ==================== -->
+      <div class="bk-top">
+        <div class="bk-veil" id="bk-veil" aria-hidden="true"></div>
+        <div class="bk-backrow">
+          <button type="button" class="btn-ghost btn-sm" id="btn-book-back">${chevron("M10 3.5 5.5 8l4.5 4.5")}<span>${esc(BOOK_ORIGIN_LABELS[ret?.view] || "Volver")}</span></button>
+          ${pagerIdx >= 0 && ret.list.length > 1 ? `
+          <div class="bk-pager">
+            <button type="button" class="btn-ghost btn-sm btn-icon-only" id="btn-book-prev" ${prevId ? `data-book-step="${esc(prevId)}" title="Anterior: ${pagerTitle(prevId)} (K)"` : "disabled"} aria-label="Libro anterior">${chevron("M10 3.5 5.5 8l4.5 4.5")}</button>
+            <span class="bk-pager-pos mono">${pagerIdx + 1} / ${ret.list.length}</span>
+            <button type="button" class="btn-ghost btn-sm btn-icon-only" id="btn-book-next" ${nextId ? `data-book-step="${esc(nextId)}" title="Siguiente: ${pagerTitle(nextId)} (J)"` : "disabled"} aria-label="Libro siguiente">${chevron("M6 3.5 10.5 8 6 12.5")}</button>
+          </div>` : ""}
         </div>
-      </header>
+        <header class="bk-hero">
+          <div class="bk-cover detail-cover">${coverHtml}</div>
+          <div class="bk-heading">
+            ${eyebrow ? `<div class="bk-eyebrow">${eyebrow}</div>` : ""}
+            <h1 class="bk-title" id="bk-title">${esc(b.title)}</h1>
+            <div class="bk-author">
+              <button type="button" class="bk-author-link" id="btn-book-author" title="Ver sus libros en la biblioteca">${esc(b.author || "Autor desconocido")}</button>
+              ${b.author_country ? `<span class="bk-author-extra">· ${esc(b.author_country)}</span>` : ""}
+            </div>
+            ${heroFacts.length ? `<div class="bk-facts">${heroFacts.join('<span class="meta-sep" aria-hidden="true">·</span>')}</div>` : ""}
+            <div class="bk-quick">
+              ${writable ? `
+              <div class="bk-menu-wrap">
+                <button type="button" class="btn-secondary bk-status" id="btn-book-status" aria-haspopup="menu" aria-expanded="false" data-shelf="${esc(b.shelf || "")}">
+                  <span class="bk-status-dot" aria-hidden="true"></span><span>${esc(shelfLabel(b.shelf))}</span>
+                  ${chevron("M4 6l4 4 4-4")}
+                </button>
+                <div class="bk-menu hidden" id="menu-book-status" role="menu" aria-label="Cambiar estado">
+                  ${SHELF_ORDER.map(s => `<button type="button" class="menu-item" role="menuitemradio" aria-checked="${b.shelf === s}" data-set-shelf="${s}"><span class="bk-status-dot" data-shelf="${s}" aria-hidden="true"></span>${shelfLabel(s)}</button>`).join("")}
+                </div>
+              </div>
+              <div class="rating-input bk-rating" id="bk-rating-input" data-name="hero_rating" data-value="${ratingValue || ""}"></div>` : `
+              <span class="bk-status is-static" data-shelf="${esc(b.shelf || "")}"><span class="bk-status-dot" aria-hidden="true"></span>${esc(shelfLabel(b.shelf))}</span>
+              ${ratingValue ? `<span class="bk-rating-static">${buildRatingStarsHtml(ratingValue, { title: `Nota: ${formatRating(b)} / 5` })}<span class="mono">${formatRating(b)}</span></span>` : ""}`}
+              <span class="bk-quick-spacer"></span>
+              <button type="button" class="btn-primary" id="btn-share-book-top" title="Compartir reseña o ficha del libro">
+                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25v7.5M5 5.25 8 2.25l3 3M3 9.75v2.5A1.5 1.5 0 0 0 4.5 13.75h7a1.5 1.5 0 0 0 1.5-1.5v-2.5" /></svg>
+                <span class="btn-label">Compartir</span>
+              </button>
+              ${moreItems.length ? `
+              <div class="bk-menu-wrap">
+                <button type="button" class="btn-secondary btn-icon-only" id="btn-book-more" aria-haspopup="menu" aria-expanded="false" aria-label="Más acciones" title="Más acciones">
+                  <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>
+                </button>
+                <div class="bk-menu bk-menu-end hidden" id="menu-book-more" role="menu" aria-label="Más acciones">${moreItems.join("")}</div>
+              </div>` : ""}
+            </div>
+          </div>
+        </header>
+      </div>
+
+      <div class="bk-layout">
+        <nav class="bk-toc" id="bk-toc" aria-label="En esta ficha"></nav>
+        <div class="bk-zones">
 
       <!-- ==================== ZONA 1: SOBRE EL LIBRO ==================== -->
-      <section class="detail-zone zone-book${writable || synopsisText || hasCommunity ? "" : " hidden"}" aria-label="Información del libro">
-        <div class="detail-zone-head">
-          <div class="detail-zone-title-wrap">
-            <svg class="ico zone-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2.75 3.75A1.5 1.5 0 0 1 4.25 2.25h2.5A2 2 0 0 1 8 3a2 2 0 0 1 1.25-.75h2.5a1.5 1.5 0 0 1 1.5 1.5v8.5a1 1 0 0 1-1 1h-3A1.5 1.5 0 0 0 8 14a1.5 1.5 0 0 0-1.25-.75h-3a1 1 0 0 1-1-1v-8.5Z" />
-              <path d="M8 3v10.25" />
-            </svg>
-            <span class="detail-zone-title">Sobre el libro</span>
+      <section class="bk-zone zone-book" aria-labelledby="bk-zone-book">
+        <div class="bk-zone-head">
+          <svg class="ico bk-zone-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.75 3.75A1.5 1.5 0 0 1 4.25 2.25h2.5A2 2 0 0 1 8 3a2 2 0 0 1 1.25-.75h2.5a1.5 1.5 0 0 1 1.5 1.5v8.5a1 1 0 0 1-1 1h-3A1.5 1.5 0 0 0 8 14a1.5 1.5 0 0 0-1.25-.75h-3a1 1 0 0 1-1-1v-8.5Z" />
+            <path d="M8 3v10.25" />
+          </svg>
+          <h2 id="bk-zone-book">Sobre el libro</h2>
+        </div>
 
+        <div class="bk-book-grid">
+          ${writable || synopsisText ? `
+          <div class="detail-section section-synopsis" id="bk-s-synopsis" data-toc="Sinopsis" data-toc-group="book">
+            <h3>
+              <span>Sinopsis</span>
+              ${writable && !synopsisText ? `
+                <button type="button" class="btn-secondary btn-sm" id="btn-fetch-synopsis">
+                  <svg class="ico" id="ico-fetch-synopsis" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
+                  </svg>
+                  <span>Buscar sinopsis</span>
+                </button>` : ""}
+            </h3>
+            ${synopsisText ? `
+              <div class="synopsis-text ${synopsisIsLong ? "is-clamped" : ""}" id="detail-synopsis-body">${esc(synopsisText)}</div>
+              ${synopsisIsLong ? `<button type="button" class="text-btn mt-8" id="btn-toggle-synopsis">Leer sinopsis completa</button>` : ""}
+            ` : `<p class="muted text-sm">Aún no hay sinopsis.</p>`}
+          </div>` : ""}
+
+          <div class="bk-book-side">
+            <div class="detail-section section-facts" id="bk-s-facts" data-toc="Ficha editorial" data-toc-group="book">
+              <h3><span>Ficha editorial</span></h3>
+              <dl class="bk-spec">${specRows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+              ${moodTags.length ? `<div class="detail-tags bk-moods">${moodTags.join("")}</div>` : ""}
+            </div>
+
+            <div class="detail-section section-community" id="bk-s-community" data-toc="Comunidad" data-toc-group="book">
+              <h3><span>Comunidad</span></h3>
+              ${community.length ? `
+              <div class="bk-ratings">
+                ${community.map(([source, score, votes]) => `
+                  <div class="bk-rating-row${source === "Media" ? " is-avg" : ""}">
+                    <span>${esc(source)}${votes ? ` <span class="muted mono">· ${Number(votes).toLocaleString("es-ES")} votos</span>` : ""}</span>
+                    <span class="bk-rating-bar" aria-hidden="true"><i style="width:${Math.min(100, Number(score) / 5 * 100)}%"></i></span>
+                    <span class="mono">${Number(score).toLocaleString("es-ES", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                  </div>`).join("")}
+              </div>` : `<p class="muted text-sm">Sin notas de la comunidad todavía.</p>`}
+              <div class="bk-links">
+                <a class="btn-secondary btn-sm" target="_blank" rel="noopener" href="${esc(grReviewsUrl)}" title="Abrir este libro en Goodreads">${extIco}<span>${b.goodreads_id ? "Goodreads" : "Buscar en Goodreads"}</span></a>
+                ${b.hc_slug ? `<a class="btn-secondary btn-sm" target="_blank" rel="noopener" href="https://hardcover.app/books/${esc(b.hc_slug)}">${extIco}<span>Hardcover</span></a>` : ""}
+                ${hasGoodreads ? `<button type="button" class="btn-ghost btn-sm" id="btn-toggle-gr-reviews" aria-expanded="false" aria-controls="gr-reviews-panel"><span>Reseñas en Goodreads</span></button>` : ""}
+                <button type="button" class="btn-ghost btn-sm" id="btn-bookdive-neighbors" title="Explorar libros parecidos en BookDive">Libros parecidos</button>
+              </div>
+            </div>
           </div>
         </div>
-
-        <div class="detail-section section-synopsis${!writable && !synopsisText ? " hidden" : ""}">
-          <h3>
-            <span>Sinopsis</span>
-            ${writable && !synopsisText ? `
-              <button type="button" class="btn-secondary btn-sm" id="btn-fetch-synopsis">
-                <svg class="ico" id="ico-fetch-synopsis" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.5v2.75H10.75" />
-                </svg>
-                <span>Buscar sinopsis</span>
-              </button>` : ""}
-          </h3>
-          ${synopsisText ? `
-            <div class="synopsis-text ${synopsisIsLong ? "is-clamped" : ""}" id="detail-synopsis-body">${esc(synopsisText)}</div>
-            ${synopsisIsLong ? `<button type="button" class="text-btn mt-8" id="btn-toggle-synopsis">Leer sinopsis completa</button>` : ""}
-          ` : ""}
-        </div>
-
-        <div class="detail-section section-community${hasCommunity ? "" : " hidden"}">
-          <h3>
-            <span>Comunidad</span>
-            <div class="row-actions${hasGoodreads ? "" : " hidden"}">
-              <button type="button" class="btn-secondary btn-sm" id="btn-toggle-gr-reviews" aria-expanded="false" aria-controls="gr-reviews-panel">
-                <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M2.75 3.5h10.5a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.25L3.25 14v-2.25h-.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" />
-                </svg>
-                <span>Reseñas en Goodreads</span>
-              </button>
-
-            </div>
-          </h3>
-
-          ${community.length ? `
-            <div class="multi-ratings-bar">
-              ${community.map(([source, score, votes]) => `
-                <span class="community-rating" title="${votes ? votes.toLocaleString("es-ES") + " votos" : source}">
-                  ${source} <strong>${Number(score).toLocaleString("es-ES", { maximumFractionDigits: 2 })}</strong>
-                </span>`).join("")}
-            </div>` : ""}
-          <div id="gr-reviews-panel" class="gr-reviews-panel hidden"></div>
-        </div>
+        <div id="gr-reviews-panel" class="gr-reviews-panel detail-section hidden"></div>
       </section>
 
-      <!-- ==================== ZONA 2: MI LECTURA ==================== -->
-      <section class="detail-zone zone-personal" aria-label="${state.viewingOther && state.libraryOwner ? `Lectura de ${esc(state.libraryOwner.display_name || state.libraryOwner.username)}` : "Mi lectura"}">
-        <div class="detail-zone-head is-personal">
-          <div class="detail-zone-title-wrap">
-            <span class="zone-dot" aria-hidden="true"></span>
-            <span class="detail-zone-title">${state.viewingOther && state.libraryOwner ? `Lectura de ${esc(state.libraryOwner.display_name || state.libraryOwner.username)}` : "Mi lectura"}</span>
+      <div class="bk-zone-sep" role="presentation">Lo de arriba es del libro · lo de abajo es ${ownerName ? `de ${esc(ownerName)}` : "tuyo"}</div>
 
-          </div>
-          <div class="row-actions">
-            ${writable && state.auth.hardcover && b.hc_book_id ? `<button type="button" class="btn-ghost btn-sm" id="btn-hc-sync-book">${esc(hcSyncLabel)}</button>` : ""}
-            ${writable && b.shelf === "currently-reading" ? `<button type="button" class="btn-ghost btn-sm" id="btn-pause-book">Pausar</button>` : ""}
-            ${writable && ["paused", "forgotten"].includes(b.shelf) ? `<button type="button" class="btn-ghost btn-sm" id="btn-resume-book">Retomar</button>` : ""}
-            ${writable && ["currently-reading", "paused", "to-read"].includes(b.shelf) ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Abandonar</button>` : ""}
-            ${writable && b.shelf === "forgotten" ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Cambiar punto de parada</button>` : ""}
-            ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-edit-book">Editar ficha</button>` : ""}
-            ${writable && isManualBook ? `<button type="button" class="btn-danger btn-sm" id="btn-delete-book">Eliminar libro</button>` : ""}
-          </div>
+      <!-- ==================== ZONA 2: MI LECTURA ==================== -->
+      <section class="bk-zone zone-personal" aria-labelledby="bk-zone-mine">
+        <div class="bk-zone-head is-personal">
+          <svg class="ico bk-zone-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5 13.5 5.5 6 13H3v-3z" /><path d="M9 4l3 3" /></svg>
+          <h2 id="bk-zone-mine">${personalTitle}</h2>
+          ${ownerName ? "" : `<span class="bk-zone-note">Solo lo ves tú, salvo lo que compartas</span>`}
         </div>
 
-        <div class="detail-section section-personal-summary">
-          <div class="detail-metrics personal-metrics">
-            ${b.decimal_rating || b.my_rating ? `<div class="metric-box">
-              <div class="m-lbl">${state.viewingOther ? "Nota" : "Mi nota"}</div>
-              <div class="m-val-row">
-                <span class="m-val is-accent">${formatRating(b)}</span>
-                ${deltaStr ? `<span class="m-delta" title="Diferencia respecto a la media externa">Δ ${deltaStr}</span>` : ""}
-              </div>
-              ${(b.decimal_rating || b.my_rating) ? `<div class="m-stars">${buildRatingStarsHtml(b.decimal_rating || b.my_rating, { size: "sm", title: `Tu nota: ${formatRating(b)} / 5` })}</div>` : ""}
-            </div>` : ""}
+        <div class="detail-section section-personal-summary" id="bk-s-reading" data-toc="Lectura" data-toc-group="mine">
+          <h3>
+            <span>Lectura</span>
+            <div class="row-actions">
+              ${writable && b.shelf === "forgotten" ? `<button type="button" class="btn-ghost btn-sm" id="btn-abandon-book">Cambiar punto de parada</button>` : ""}
+              ${writable ? `<button type="button" class="btn-ghost btn-sm" id="btn-toggle-edit-book">Editar ficha</button>` : ""}
+            </div>
+          </h3>
+          <div class="bk-metrics">
             <div class="metric-box">
               <div class="m-lbl">Estado</div>
-              <div class="m-val text-sm">${esc(shelfLabel(b.shelf))}</div>
+              <div class="m-val is-text">${esc(shelfLabel(b.shelf))}</div>
             </div>
             ${b.shelf === "forgotten" && (dnfPositionText(b) || b.dnf_reason) ? `<div class="metric-box">
               <div class="m-lbl">Lo dejé en</div>
-              <div class="m-val text-sm">${esc(dnfPositionText(b) || "—")}</div>
+              <div class="m-val">${esc(dnfPositionText(b) || "—")}</div>
               ${b.dnf_reason ? `<div class="m-sub">${esc((DNF_REASONS.find(([k]) => k === b.dnf_reason) || [])[1] || b.dnf_reason)}</div>` : ""}
             </div>` : ""}
             ${b.shelf === "paused" && b.paused_at ? `<div class="metric-box">
               <div class="m-lbl">Pausado desde</div>
-              <div class="m-val text-sm">${esc(b.paused_at.slice(0, 10))}</div>
+              <div class="m-val">${esc(b.paused_at.slice(0, 10))}</div>
               ${b.paused_percent != null || b.paused_page ? `<div class="m-sub">Por ${esc([b.paused_page ? `pág. ${b.paused_page}` : "", b.paused_percent != null ? `${Math.round(b.paused_percent)} %` : ""].filter(Boolean).join(" · "))}</div>` : ""}
-            </div>` : ""}
-            ${b.platform ? `<div class="metric-box">
-              <div class="m-lbl">Formato</div>
-              <div class="m-val text-sm">${esc(b.platform)}</div>
             </div>` : ""}
             ${readDateDisplay !== "—" ? `<div class="metric-box">
               <div class="m-lbl">Fechas</div>
-              <div class="m-val text-sm">${esc(readDateDisplay)}</div>
+              <div class="m-val">${esc(readDateDisplay)}</div>
             </div>` : ""}
-            ${b.reading_seconds > 600 ? `
-              <div class="metric-box">
-                <div class="m-lbl">Tiempo Kobo</div>
-                <div class="m-val">${formatHours(b.reading_seconds)}</div>
-              </div>` : ""}
+            ${b.platform ? `<div class="metric-box">
+              <div class="m-lbl">Formato</div>
+              <div class="m-val is-text">${esc(b.platform)}</div>
+            </div>` : ""}
+            ${effDelta != null ? `<div class="metric-box">
+              <div class="m-lbl">Frente a la media</div>
+              <div class="m-val">${deltaStr}</div>
+            </div>` : ""}
+            ${b.reading_seconds > 600 ? `<div class="metric-box">
+              <div class="m-lbl">Tiempo en Kobo</div>
+              <div class="m-val">${formatHours(b.reading_seconds)}</div>
+            </div>` : ""}
           </div>
 
           ${customTags.length ? `
@@ -2062,7 +2315,7 @@
           </form>` : ""}
         </div>
 
-        <div class="detail-section section-review${!writable && !b.my_review ? " hidden" : ""}">
+        <div class="detail-section section-review${!writable && !b.my_review ? " hidden" : ""}" id="bk-s-review" data-toc="Reseña" data-toc-group="mine">
           <h3>
             <span>Reseña</span>
             <div class="row-actions">
@@ -2076,11 +2329,11 @@
               ${writable ? `<button type="button" class="btn-ghost btn-sm" id="btn-edit-review-quick">${(b.my_review || "").trim() ? "Editar reseña" : "Escribir reseña"}</button>` : ""}
             </div>
           </h3>
-          ${(b.my_review || "").trim() ? `<div class="review-text">${esc(b.my_review)}</div>` : ""}
+          ${(b.my_review || "").trim() ? `<div class="review-text">${esc(b.my_review)}</div>` : `<p class="muted text-sm">Todavía no has escrito nada sobre este libro.</p>`}
         </div>
 
         ${(progs.length || writable) ? `
-          <div class="detail-section section-diary">
+          <div class="detail-section section-diary" id="bk-s-diary" data-toc="Diario" data-toc-group="mine">
             <h3>
               <span class="section-heading-with-count">Diario ${progs.length ? `<span class="section-count">${progs.length}</span>` : ""}</span>
               ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-add-prog">Añadir avance</button>` : ""}
@@ -2108,6 +2361,7 @@
                 <button type="submit" class="btn-primary btn-sm">Guardar avance</button>
               </div>
             </form>` : ""}
+            ${!progs.length ? `<p class="muted text-sm">Apunta cómo va la lectura: una frase basta.</p>` : ""}
             ${progs.length ? `
             <div class="progress-timeline">
               ${progs.map(p => `
@@ -2123,7 +2377,7 @@
             </div>` : ""}
           </div>` : ""}
 
-        <div class="detail-section section-notes${!writable && !hls.length ? " hidden" : ""}">
+        <div class="detail-section section-notes${!writable && !hls.length ? " hidden" : ""}" id="bk-s-notes" data-toc="Anotaciones" data-toc-group="mine">
           <h3>
             <span class="section-heading-with-count">Anotaciones <span class="section-count" id="detail-hl-count">${hls.length ? hlCountText : ""}</span></span>
             ${writable ? `<button type="button" class="btn-secondary btn-sm" id="btn-toggle-add-hl">Añadir cita</button>` : ""}
@@ -2196,15 +2450,19 @@
           </div>
         </div>
 
-        ${writable && (b.private_notes || "").trim() ? `
-          <div class="detail-section section-private">
+        ${writable ? `
+          <div class="detail-section section-private" id="bk-s-private" data-toc="Notas privadas" data-toc-group="mine">
             <h3>
               <span>Notas privadas</span>
-              <span class="section-count">Solo tú</span>
+              <button type="button" class="btn-ghost btn-sm" id="btn-edit-private-quick">${(b.private_notes || "").trim() ? "Editar" : "Escribir nota"}</button>
             </h3>
-            <div class="review-text">${esc(b.private_notes)}</div>
+            ${(b.private_notes || "").trim()
+              ? `<div class="review-text">${esc(b.private_notes)}</div>`
+              : `<p class="muted text-sm">Lo que escribas aquí no aparece al compartir.</p>`}
           </div>` : ""}
       </section>
+        </div>
+      </div>
     `;
 
     // Bind synopsis expand/collapse & fetch
@@ -2329,16 +2587,20 @@
     });
 
     // Quick-edit review button opens the edit form and focuses the review textarea
-    $("#btn-edit-review-quick")?.addEventListener("click", () => {
+    const openEditAt = field => {
       const form = $("#form-edit-book");
       if (!form) return;
       form.classList.remove("hidden");
-      const ta = form.querySelector('textarea[name="my_review"]');
+      const ta = form.querySelector(`textarea[name="${field}"]`);
       if (ta) {
         ta.scrollIntoView({ behavior: "smooth", block: "center" });
-        setTimeout(() => ta.focus(), 180);
+        setTimeout(() => ta.focus({ preventScroll: true }), 180);
       }
-    });
+    };
+    $("#btn-edit-review-quick")?.addEventListener("click", () => openEditAt("my_review"));
+    $("#btn-edit-private-quick")?.addEventListener("click", () => openEditAt("private_notes"));
+
+    bindBookPageChrome(b);
 
     // Bind modal interactions
     const covBtn = $("#btn-refresh-book-cover");
@@ -2965,12 +3227,13 @@
     });
     // Una sola subpestaña visible no aporta nada: se oculta la barra.
     const visibleSubtabs = subtabs.filter(t => !t.classList.contains("hidden")).length;
-    $("#profile-subnav").classList.toggle("hidden", nav !== "profile" || visibleSubtabs < 2);
+    $("#profile-subnav").classList.toggle("hidden", nav !== "profile" || visibleSubtabs < 2 || isBookPageOpen());
     moveNavIndicator();
   }
 
   function switchView(viewName, { skipHash = false, scrollTarget = null, instantScroll = false, skipQuotesLoad = false } = {}) {
     closeAccountMenu(false);
+    if (isBookPageOpen()) closeBookModal({ skipHash: true });
     if (viewName === "quotes" && !state.hasQuotes) viewName = "library";
     if (viewName === "discover" && state.viewingOther) viewName = "home";
     if (viewName === "analytics" && !state.hasStats) viewName = "home";
@@ -3239,9 +3502,26 @@
       }
     });
 
-    // Modal close
-    $("#modal-close").addEventListener("click", () => closeBookModal());
-    $("#modal-backdrop").addEventListener("click", () => closeBookModal());
+    // Ficha de libro: menús, índice que sigue la lectura y J/K para pasar de libro
+    document.addEventListener("click", e => {
+      if (!e.target.closest?.(".bk-menu-wrap")) closeBookMenus();
+    });
+    window.addEventListener("scroll", () => {
+      if (state.bookTocFrame) return;
+      state.bookTocFrame = requestAnimationFrame(() => {
+        state.bookTocFrame = 0;
+        syncBookToc();
+      });
+    }, { passive: true });
+    document.addEventListener("keydown", e => {
+      if (!isBookPageOpen() || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable], [role=slider], dialog") || document.querySelector("dialog[open]")) return;
+      if (!$("#cmd-modal")?.classList.contains("hidden")) return;
+      if (e.key === "j" || e.key === "k") {
+        e.preventDefault();
+        stepBook(e.key === "j" ? 1 : -1);
+      }
+    });
 
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
@@ -3249,7 +3529,7 @@
         if (window.MiLibrotecaFeatures?.closeTopFeatureModal?.()) return;
         if (!$("#add-book-modal")?.classList.contains("hidden")) closeAddBookModal();
         else if (!$("#goal-modal")?.classList.contains("hidden")) closeGoalModal();
-        else if (!$("#book-modal").classList.contains("hidden")) closeBookModal();
+        else closeBookMenus();
       }
     });
 

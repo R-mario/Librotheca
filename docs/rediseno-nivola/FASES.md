@@ -75,10 +75,10 @@ Cada subpaso está dimensionado para diseñar, **enseñar en maqueta visual inte
   - Pestaña `Citas` con búsqueda, filtro por libro/color en popover, citas en serif con comillas colgadas y acceso directo a compartir.
 - **Criterio de terminado:** Gestión potente y rápida sin ruido visual en pantalla.
 
-### Paso 2.3 — Ficha de Libro (Drawer / Sheet con separación Sobre el libro / Mi lectura)
+### Paso 2.3 — Ficha de Libro (página propia con separación Sobre el libro / Mi lectura)
 - **Objetivo:** Diseñar la ficha de cada libro manteniendo una frontera visual y conceptual inequívoca entre los datos objetivos del libro y la experiencia personal del lector.
 - **Ejemplo visual interactivo obligatorio:**
-  - Drawer deslizante con cabecera inmersiva (portada + velo ambiental + cambio rápido de estado y nota).
+  - Página propia (`#book/<id>`, sin panel lateral) con cabecera inmersiva (portada + velo ambiental + cambio rápido de estado y nota) e índice lateral.
   - Bloque **Sobre el libro** (sinopsis, ficha editorial, saga, comunidad) claramente separado del bloque **Mi lectura** (progreso y fechas/relecturas, resumen personal, Reseña, Diario, Anotaciones/Citas, Notas privadas y acción Compartir).
 - **Criterio de terminado:** Separación estricta validada en escritorio y móvil.
 
