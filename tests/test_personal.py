@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -209,6 +210,21 @@ class TestAccounts(HttpTest):
             self.assertEqual(sorted(pool.map(redeem, ("first", "second"))), [201, 400])
         self.assertEqual(len(self.call("admin/users")["items"]), 2)
 
+    def test_home_progress_undo_and_reading_fields(self):
+        self.start(sample=True)
+        setup_owner(self.owner, self.base)
+        self.call("books/test:1", {"shelf": "currently-reading", "pages": 300}, method="PATCH")
+        self.call("books/test:1/highlights", {"quote": "Más adelante", "page_number": 120}, status=201)
+        book = self.call("library")["books"][0]
+        self.assertEqual((book["reading_page"], book["reading_percent"]), (120, 40))
+
+        entry = self.call("books/test:1/progress", {"page": 150}, status=201)
+        self.assertEqual(self.call("library")["books"][0]["reading_page"], 150)
+        self.call("progress/" + urllib.parse.quote(entry["id"]), method="DELETE")
+        book = self.call("library")["books"][0]
+        self.assertEqual((book["reading_page"], book["progress_count"]), (120, 0))
+        self.call("progress/" + urllib.parse.quote(entry["id"]), method="DELETE", status=404)
+
     def test_public_profile_visibility_and_privacy_controls(self):
         self.start(sample=True)
         setup_owner(self.owner, self.base)
@@ -227,7 +243,11 @@ class TestAccounts(HttpTest):
             "note_text": "Entrada privada del diario",
         }, status=201)
         self.call("books/test:1/progress", {"note_text": "Solo una nota"}, status=201)
-        self.assertEqual(self.call("library")["books"][0]["diary_percent"], 21)
+        own = self.call("library")["books"][0]
+        self.assertEqual(own["diary_percent"], 21)
+        self.assertEqual((own["reading_page"], own["reading_percent"]), (42, 21))
+        self.assertEqual(own["last_highlight"]["quote"], "Frase pública memorable")
+        self.assertTrue(own["reading_since"])
 
         # Admin cannot change another user's public_prefs
         self.call("admin/users/" + uid, {"public_prefs": {"show_diary": True}}, method="PATCH", status=403)
@@ -246,6 +266,10 @@ class TestAccounts(HttpTest):
         self.assertEqual(book["private_notes"], "")
         self.assertEqual(book["progress_count"], 0)
         self.assertIsNone(book["diary_percent"])
+        # «Leyendo ahora» no filtra la página del diario privado, pero sí muestra la cita pública
+        self.assertNotIn("reading_page", book)
+        self.assertEqual(book["last_highlight"]["quote"], "Frase pública memorable")
+        self.assertNotIn("note", book["last_highlight"])
         self.assertEqual(book["highlight_count"], 1)
         self.assertTrue(lib["analytics"])
 

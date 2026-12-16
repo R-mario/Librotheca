@@ -952,6 +952,67 @@ def _visitor_profile_prefs(ctx: dict):
     return normalize_public_prefs(owner.get("public_prefs"))
 
 
+def _attach_reading_now(conn, books: list, show_diary: bool, show_highlights: bool) -> None:
+    """Completa los libros en curso con lo que necesita «Leyendo ahora» en Inicio.
+
+    reading_page / reading_percent: el dato más reciente entre el diario (página o
+    porcentaje) y la cita con página más avanzada. reading_since: fecha de inicio o,
+    si falta, el primer avance o cita. last_highlight: la última cita apuntada.
+    """
+    for b in books:
+        if b.get("shelf") != "currently-reading":
+            continue
+        pages = b.get("pages") or 0
+        candidates = []
+        firsts = []
+        if show_diary:
+            row = conn.execute("""
+                SELECT page, percent, created_at FROM progress_updates
+                WHERE book_id = ? AND (page IS NOT NULL OR percent IS NOT NULL)
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+            """, (b["id"],)).fetchone()
+            if row:
+                page = row["page"]
+                pct = row["percent"]
+                if page is None and pct is not None and pages:
+                    page = round(pages * pct / 100.0)
+                if pct is None and page is not None and pages:
+                    pct = 100.0 * page / pages
+                candidates.append((row["created_at"] or "", page, pct))
+            first = conn.execute("SELECT MIN(created_at) FROM progress_updates WHERE book_id = ?", (b["id"],)).fetchone()[0]
+            if first:
+                firsts.append(first)
+        if show_highlights:
+            row = conn.execute("""
+                SELECT page_number, book_progress, created_at FROM highlights
+                WHERE book_id = ? AND (page_number IS NOT NULL OR book_progress IS NOT NULL)
+                ORDER BY COALESCE(book_progress, 1.0 * page_number / NULLIF(?, 0)) DESC, created_at DESC LIMIT 1
+            """, (b["id"], pages)).fetchone()
+            if row:
+                page = row["page_number"]
+                pct = row["book_progress"] * 100.0 if row["book_progress"] is not None else None
+                if pct is None and page is not None and pages:
+                    pct = 100.0 * page / pages
+                if page is None and pct is not None and pages:
+                    page = round(pages * pct / 100.0)
+                candidates.append((row["created_at"] or "", page, pct))
+            last = conn.execute("""
+                SELECT id, quote, page_number, color, created_at FROM highlights
+                WHERE book_id = ? AND quote != '[Apunte personal de lectura]'
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+            """, (b["id"],)).fetchone()
+            b["last_highlight"] = dict(last) if last else None
+            first = conn.execute("SELECT MIN(created_at) FROM highlights WHERE book_id = ?", (b["id"],)).fetchone()[0]
+            if first:
+                firsts.append(first)
+        if candidates:
+            created_at, page, pct = max(candidates, key=lambda c: c[0])
+            b["reading_page"] = max(0, min(pages, int(page))) if (page is not None and pages) else page
+            b["reading_percent"] = max(0.0, min(100.0, round(pct, 1))) if pct is not None else None
+            b["reading_updated_at"] = created_at
+        b["reading_since"] = (b.get("date_started") or "")[:10] or (min(firsts)[:10] if firsts else "")
+
+
 def _sanitize_book_for_visitor(book: dict, prefs: dict = None) -> dict:
     if not book:
         return book
@@ -1663,6 +1724,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
                     b["cover_missing"] = _is_bad_cover(b.get("cover_path"), ctx)
                 if not ctx["can_write_target"]:
                     books = [_sanitize_book_for_visitor(b, v_prefs) for b in books]
+                _attach_reading_now(
+                    conn, books,
+                    show_diary=show_diary,
+                    show_highlights=v_prefs is None or v_prefs.get("show_highlights", True),
+                )
                 analytics = _sanitize_analytics_for_visitor(_get_analytics_cached(conn, ctx), v_prefs)
                 meta = _get_meta_cached(conn, ctx) if ctx["can_write_target"] else {}
                 reading_goals = {} if (v_prefs is not None and not v_prefs.get("show_stats", True)) else _load_reading_goals(ctx)
@@ -3952,6 +4018,33 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if not USER_STORE.delete_invitation(code):
                 return self._send_json({"error": "Invitación no encontrada"}, 404)
             return self._send_json({"deleted": code})
+
+        # DELETE /api/progress/<id> -> Quitar un avance añadido a mano (lo usa «Deshacer» en Inicio)
+        if path.startswith("/api/progress/"):
+            prog_id = urllib.parse.unquote(path[len("/api/progress/"):])
+            ctx, _ = self._resolve_library_context(for_write=True)
+            conn = _conn(ctx)
+            try:
+                row = conn.execute("SELECT book_id, source FROM progress_updates WHERE id = ?", (prog_id,)).fetchone()
+                if not row:
+                    return self._send_json({"error": "No encontrado"}, 404)
+                if row["source"] != "manual":
+                    return self._send_json({"error": "Solo se pueden borrar avances añadidos a mano"}, 403)
+                book_id = row["book_id"]
+                conn.execute("DELETE FROM progress_updates WHERE id = ?", (prog_id,))
+                prog_cnt = conn.execute("SELECT COUNT(*) FROM progress_updates WHERE book_id = ?", (book_id,)).fetchone()[0]
+                conn.execute("UPDATE books SET progress_count = ? WHERE id = ?", (prog_cnt, book_id))
+                conn.commit()
+                update_json(
+                    ctx["manual_edits_path"],
+                    lambda: {"book_overrides": {}, "manual_highlights": []},
+                    lambda e: e.__setitem__("manual_progress", [p for p in e.get("manual_progress", []) if p.get("id") != prog_id]),
+                )
+                _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
+                _invalidate_caches(ctx["db_path"])
+                return self._send_json({"deleted": prog_id})
+            finally:
+                conn.close()
 
         if path.startswith("/api/highlights/"):
             hl_id = urllib.parse.unquote(path[len("/api/highlights/"):])

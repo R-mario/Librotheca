@@ -15,7 +15,8 @@
 - **Paso 0.2:** Aprobado y aplicado el 2026-12-15 (botones, campos, casillas, chips, segmentados, slider de progreso, nota con medias estrellas y sombras de popover).
 - **Paso 0.3:** Aprobado y aplicado el 2026-12-15 (tarjetas, cita editorial e índice de catálogo con una sola densidad amplia). Fase 0 completa.
 - **Paso 1.1:** Aprobado y aplicado el 2026-12-15 (barra con cuatro destinos e indicador subrayado, menú de cuenta con el tema y paleta Ctrl K).
-- **Próximo paso:** `1.2 — Nuevo Inicio: Hero "Leyendo ahora" y "Pulso del año"`
+- **Paso 1.2:** Aprobado (variante A · Revista) y aplicado el 2026-12-16 («Leyendo ahora» con velo de la portada y «Pulso del año»).
+- **Próximo paso:** `1.3 — Inicio: Feed de Actividad (futuro social), "Qué leer después" y Bienvenida`
 - **Modo de ejecución:** Diseño visual guiado paso a paso (ejemplo interactivo obligatorio antes de implementar)
 
 ---
@@ -48,7 +49,7 @@
 
 ### Fase 1 — Navegación (Shell), Búsqueda Global y Nuevo `Inicio`
 - [x] **1.1** Shell de Navegación (Desktop + Móvil), Menú de Cuenta y `Ctrl K`
-- [ ] **1.2** Nuevo `Inicio`: Hero "Leyendo ahora" y "Pulso del año"
+- [x] **1.2** Nuevo `Inicio`: Hero "Leyendo ahora" y "Pulso del año"
 - [ ] **1.3** `Inicio`: Feed de Actividad (futuro social), "Qué leer después" y Bienvenida
 
 ### Fase 2 — `Mi perfil`, Estanterías, Catálogo y Ficha de Libro
@@ -162,6 +163,26 @@ El usuario eligió la **variante A**, con subrayado bajo la pestaña activa, y p
 | Ctrl K | Sin texto muestra «Leyendo ahora», «Terminados hace poco» y acciones sugeridas. Al escribir agrupa libros, autores, citas y acciones, sin distinguir acentos y con la coincidencia subrayada. Elegir un autor filtra la biblioteca. Solo aparecen las acciones disponibles para quien mira. |
 
 - Equivalencias: Biblioteca pasa a `Mi perfil › Libros`, Citas a `Mi perfil › Citas`, Tu año a `Mi perfil › Tu año` y Recomendaciones a `Descubrir`. `Mi perfil` recuerda la última subpestaña.
-- `Inicio` es provisional hasta los pasos 1.2 y 1.3: muestra lo que se está leyendo y los últimos libros terminados, con acceso a toda la biblioteca.
+- `Inicio` es provisional hasta los pasos 1.2 y 1.3: muestra lo que se está leyendo y los últimos libros terminados, con acceso a toda la biblioteca. (El 1.2 sustituye la parte superior.)
 - La subpestaña `Listas y favoritos` queda oculta hasta el paso 2.1. Las subpestañas se ocultan si solo queda una visible.
 - Importar, buscar portadas, actualizar fuentes, Hardcover, usuarios, perfiles públicos y la guía salen de la barra y pasan al menú de cuenta.
+
+### 2026-12-16 · Paso 1.2 · Leyendo ahora y Pulso del año aprobados y aplicados
+
+El usuario eligió la **variante A · Revista**: el libro que se lee ocupa dos tercios y «Pulso del año» va en una columna a la derecha. La variante B (libro a todo ancho y Pulso en franja inferior) se descartó porque dejaba Pulso fuera de la primera pantalla. La última cita se muestra **solo si el libro tiene alguna**: sin citas el bloque desaparece para no dejar un hueco vacío.
+
+| Pieza | Decisión |
+| --- | --- |
+| Composición | Rejilla `2fr / minmax(320px, 1fr)` con 24 px de separación. Hasta 1080 px Pulso baja bajo el libro en tarjetas de 280 px mínimo; hasta 768 px todo en una columna. Sin estadísticas visibles (perfil ajeno con estadísticas ocultas o sin leídos) el libro ocupa todo el ancho. |
+| Tarjeta del libro | Radio de 16 px, borde uniforme, 40 px de relleno, portada de 232 px con sombra teñida del tono de la portada. Antetítulo «Leyendo ahora · desde el …» (fecha de inicio o, si falta, primer avance o cita). Título en MuseoModerno 44/48 (26/32 en móvil): el subtítulo tras «: » y la saga entre paréntesis pasan a la línea del autor. |
+| Velo ambiental | Se extrae en el navegador con un canvas de 40 × 60: tono dominante ponderado por saturación en 24 cubos de 15°. Si la portada apenas tiene color o no se puede leer, niebla petróleo (`hsl(188 22%)`). Tinta: luminosidad 30 % y pico al 78 %; Papel: 76 % y pico al 88 %. Gradiente radial de 8 paradas desde la esquina de la portada; al cambiar de libro el velo se funde en 450 ms. |
+| Avance | Cifra de página en IBM Plex Mono 48/52, total y porcentaje. Slider `.progress-range` por páginas (o por porcentaje si el libro no tiene páginas), `+10 págs` y «Actualizar página» en popover de 272 px (Intro guarda, Esc cierra). Cada cambio crea una entrada del diario; los toques seguidos de `+10` se agrupan en una sola (700 ms). El aviso ofrece «Deshacer», que borra esa entrada con `DELETE /api/progress/<id>`. Al llegar a la última página aparece «Marcar como leído», que pone la fecha de hoy. |
+| Dato de avance | `reading_page` / `reading_percent` en `/api/library`: lo más reciente entre el último avance del diario y la cita más avanzada. El índice de la biblioteca usa el mismo dato antes de Kobo. Los visitantes solo ven lo que permite su perfil (diario oculto por defecto). |
+| Apuntar cita | Botón petróleo de la vista. Diálogo de 560 px con portada, texto en Newsreader 20 px, página precargada y marcador (petróleo, ámbar por defecto, malva, rosa o sin marcador). Guarda en `/api/books/<id>/highlights` y ofrece «Deshacer». |
+| Última cita | Newsreader 20/1,62 con comilla colgada, hasta 5 líneas, marcador de su color y «p. N · X en este libro». |
+| Varios en curso | Fila inferior «En curso» con miniatura de 24 × 36, título y porcentaje; flechas para moverse. Se ordenan por el avance más reciente. |
+| Sin lectura activa | «No tienes ningún libro entre manos», los 3 pendientes añadidos más recientemente (abren la ficha), «Ver los N pendientes» (filtra la biblioteca) y «Que me recomiende uno» (Descubrir). |
+| Pulso · reto | Cifra de 40 px, una marca de 16 px por libro en dos filas (barra continua si el reto pasa de 60) y línea de ritmo: «a tu ritmo llegas» en positivo o «uno cada X días» en alerta, según la proyección al ritmo del año. Sin reto: lo leído y lo del año anterior, con «Ponerme un reto». El reto se cambia en línea con − y + y se guarda en `/api/goals`. |
+| Pulso · comparación | Solo si el año anterior tiene leídos. Frase con la diferencia a la misma fecha, último cambio de líder («Ibas por delante hasta julio») y páginas a la misma fecha. Gráfico acumulado de 320 × 148: año actual en petróleo hasta hoy, anterior en `--series-2`, etiquetas directas y detalle por mes al pasar el cursor. |
+| Pulso · Anuario | Abanico con las 3 mejor valoradas del año, recuento de libros, de cinco estrellas y de citas. Abre «Tu año» en ese año. Si el año actual aún no tiene leídos, enseña el anterior. |
+

@@ -20,7 +20,7 @@
   <link rel="preload" href="/static/vendor/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/vendor/fonts/museomoderno-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
 </head>
 <body class="access-pending">
   <!-- Símbolo Nivola · Bruma con cinta (docs/rediseno-nivola/bruma-con-cinta.svg) -->
@@ -212,12 +212,8 @@
       </div>
     </div>
 
-    <!-- ==================== INICIO (provisional hasta el paso 1.2) ==================== -->
-    <section id="view-home" class="view active" aria-labelledby="home-title">
-      <header class="home-heading">
-        <h1 id="home-title">Entre manos</h1>
-        <p class="home-lead" id="home-lead">Lo que estás leyendo y lo último que has terminado.</p>
-      </header>
+    <!-- ==================== INICIO (paso 1.2: Leyendo ahora + Pulso del año) ==================== -->
+    <section id="view-home" class="view active" aria-label="Inicio">
       <div id="library-welcome" class="library-welcome hidden">
         <div class="welcome-hero">
           <span class="welcome-kicker mono">¿De qué va esto? · spoiler: yet another bookslop app...</span>
@@ -286,11 +282,10 @@
           </div>
         </section>
       </div>
-      <section class="home-block" id="home-reading" aria-labelledby="home-reading-title">
-        <h2 class="home-block-title" id="home-reading-title">Leyendo ahora</h2>
-        <div class="reading-now-strip hidden" id="reading-now-strip"></div>
-        <p class="home-empty hidden" id="home-reading-empty">Ahora mismo no hay ninguna lectura en curso.</p>
-      </section>
+      <div class="home-top" id="home-top">
+        <section class="now" id="home-now" aria-labelledby="now-title"></section>
+        <aside class="pulse hidden" id="home-pulse" aria-labelledby="pulse-title"></aside>
+      </div>
       <section class="home-block hidden" id="home-recent-block" aria-labelledby="home-recent-title">
         <div class="home-block-head">
           <h2 class="home-block-title" id="home-recent-title">Terminados hace poco</h2>
@@ -1799,7 +1794,34 @@
     </div>
   </div>
 
-  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"><span id="toast-text"></span><button type="button" class="toast-action hidden" id="toast-action"></button></div>
+
+  <dialog id="quote-dialog" class="library-dialog quote-dialog" aria-labelledby="quote-dialog-title">
+    <form id="quote-form" method="dialog">
+      <header>
+        <div class="quote-dialog-book">
+          <span class="quote-dialog-cover" id="quote-dialog-cover" aria-hidden="true"></span>
+          <div><h2 id="quote-dialog-title">Apuntar cita</h2><p id="quote-dialog-book"></p></div>
+        </div>
+        <button type="button" aria-label="Cerrar" id="quote-dialog-close">×</button>
+      </header>
+      <label class="sr-only" for="quote-dialog-text">Cita</label>
+      <textarea id="quote-dialog-text" class="quote-dialog-text" rows="4" placeholder="Copia aquí el fragmento" required></textarea>
+      <div class="quote-dialog-row">
+        <label class="field-label">Página
+          <input type="number" id="quote-dialog-page" class="mono" min="1" inputmode="numeric" />
+        </label>
+        <fieldset class="quote-dialog-marker">
+          <legend class="field-label">Marcador</legend>
+          <div class="marker-swatches" id="quote-dialog-marker"></div>
+        </fieldset>
+      </div>
+      <div class="row-actions quote-dialog-actions">
+        <button type="button" class="btn-ghost" id="quote-dialog-cancel">Cancelar</button>
+        <button type="submit" class="btn-primary" id="quote-dialog-save">Guardar cita</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="dnf-dialog" class="library-dialog dnf-dialog" aria-labelledby="dnf-title">
     <form id="dnf-form" method="dialog">
@@ -1886,6 +1908,7 @@
   <script src="/static/analytics.js?v=6"></script>
   <script src="/static/wrapped.js?v=2"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=14"></script>
+  <script src="/static/home.js?v=1"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

@@ -310,7 +310,7 @@
       if (cover) cover.innerHTML = buildCoverImgHtml(targetBook, { lazy: true });
     }
     if (targetBook.shelf === "currently-reading") {
-      renderReadingNowStrip();
+      window.NivolaHome?.render();
     }
     if (state.activeView === "year") {
       window.BookYear?.render();
@@ -329,12 +329,21 @@
     return /^https?:\/\//i.test(s) ? s : "";
   }
 
-  function showToast(msg) {
+  // Aviso breve. Con `action` muestra un botón (por ejemplo «Deshacer») y dura más.
+  function showToast(msg, { action = "", onAction = null } = {}) {
     const t = $("#toast");
-    t.textContent = msg;
+    const btn = $("#toast-action");
+    $("#toast-text").textContent = msg;
+    btn.textContent = action;
+    btn.classList.toggle("hidden", !action);
+    btn.onclick = action ? () => {
+      t.classList.add("hidden");
+      clearTimeout(t._timer);
+      onAction?.();
+    } : null;
     t.classList.remove("hidden");
     clearTimeout(t._timer);
-    t._timer = setTimeout(() => t.classList.add("hidden"), 2800);
+    t._timer = setTimeout(() => t.classList.add("hidden"), action ? 6000 : 2800);
   }
 
   function formatHours(sec) {
@@ -915,6 +924,27 @@
       });
     }
 
+    window.NivolaHome.init({
+      esc, canWrite, buildCoverImgHtml, syncRangeFill, changeShelf, reloadLibrary, markerColor, switchView,
+      state: () => state,
+      openBook: id => openBookDetail(id),
+      toast: showToast,
+      saveGoal,
+      onBooksChanged: () => {
+        renderLibrary();
+        window.NivolaHome.renderPulse();
+      },
+      showPending: () => {
+        $("#f-shelf").value = "to-read";
+        renderLibrary();
+        switchView("library");
+      },
+      openAnnual: year => {
+        window.BookYear.select(year);
+        switchView("year");
+      },
+    });
+
     window.BookYear.init({
       esc, buildCoverSrc, buildCoverImgHtml, openBook: openBookDetail,
       getData: () => ({ books: state.books, wrapped: state.analytics?.wrapped, goals: state.readingGoals }),
@@ -1000,10 +1030,6 @@
     $(".profile-subtab[data-view=year]").classList.toggle("hidden", !state.hasStats);
     $("#subtab-year-label").textContent = state.viewingOther ? "Su año" : "Tu año";
     $("#nav-profile-label").textContent = state.viewingOther ? "Perfil" : "Mi perfil";
-    $("#home-title").textContent = state.viewingOther && ownerName ? `Biblioteca de ${ownerName}` : "Entre manos";
-    $("#home-lead").textContent = state.viewingOther
-      ? "Lo que está leyendo y lo último que ha terminado."
-      : "Lo que estás leyendo y lo último que has terminado.";
     const yearHeading = $("#view-year h1");
     if (yearHeading) {
       yearHeading.textContent = state.viewingOther && ownerName ? `Año de ${ownerName}` : "Tu año en libros";
@@ -1041,7 +1067,7 @@
     populateFilters();
     updateMissingCoversBadge();
     renderKPIs();
-    renderReadingNowStrip();
+    window.NivolaHome?.render();
     renderHomeRecent();
     renderLibrary();
     updateNavState();
@@ -1231,53 +1257,7 @@
     if (canWrite() && $("#kpi-goal-card")) $("#kpi-goal-card").onclick = () => openGoalModal(year, goal);
   }
 
-  function renderReadingNowStrip() {
-    const strip = $("#reading-now-strip");
-    if (!strip) return;
-    const current = state.books.filter(b => b.shelf === "currently-reading");
-    $("#home-reading-empty")?.classList.toggle("hidden", current.length > 0);
-    if (!current.length) {
-      strip.classList.add("hidden");
-      strip.innerHTML = "";
-      return;
-    }
-    strip.classList.remove("hidden");
-    strip.innerHTML = `
-      <div class="reading-now-list">
-        ${current.map(b => {
-          const pct = readingPercent(b);
-          const coverHtml = buildCoverImgHtml(b, { lazy: true });
-          return `
-            <article class="reading-now-card" data-book="${esc(b.id)}" tabindex="0">
-              <div class="reading-now-cover">${coverHtml}</div>
-              <div class="reading-now-info">
-                <div class="reading-now-title truncate" title="${esc(b.title)}">${esc(b.title)}</div>
-                <div class="reading-now-author truncate">${esc(b.author)}</div>
-                <div class="reading-now-meta">
-                  <span>${esc(b.platform || "Físico")}</span>
-                  ${b.pages ? `<span>${b.pages} p.</span>` : ""}
-                  ${pct != null ? `<span>${pct} %</span>` : ""}
-                  ${b.highlight_count ? `<span>${b.highlight_count} citas</span>` : ""}
-                </div>
-                ${pct != null ? `<div class="goal-bar"><div class="goal-bar-fill" style="width:${Math.min(100, pct)}%"></div></div>` : ""}
-              </div>
-            </article>
-          `;
-        }).join("")}
-      </div>
-    `;
-    strip.querySelectorAll(".reading-now-card").forEach(el => {
-      el.addEventListener("click", () => openBookDetail(el.dataset.book));
-      el.addEventListener("keydown", e => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          openBookDetail(el.dataset.book);
-        }
-      });
-    });
-  }
-
-  // Inicio provisional (paso 1.1): los últimos libros terminados, hasta el Inicio del paso 1.2.
+  // Inicio: los últimos libros terminados, bajo «Leyendo ahora» (el feed del paso 1.3 lo sustituirá).
   function renderHomeRecent() {
     const grid = $("#home-recent");
     if (!grid) return;
@@ -1287,6 +1267,31 @@
       .slice(0, 6);
     $("#home-recent-block").classList.toggle("hidden", !recent.length);
     grid.innerHTML = recent.map(renderPoster).join("");
+  }
+
+  async function saveGoal(year, target) {
+    if (!canWrite()) return false;
+    try {
+      const res = await fetch("/api/goals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ year, target }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(j.error || "No se pudo guardar el reto");
+        return false;
+      }
+      state.readingGoals = j.reading_goals || {};
+      renderKPIs();
+      window.NivolaHome?.renderPulse();
+      if (state.activeView === "year") window.BookYear?.render();
+      showToast(target > 0 ? `Reto de ${year} guardado: ${target} libros` : `Reto de ${year} eliminado`);
+      return true;
+    } catch (_) {
+      showToast("Error de red al guardar el reto");
+      return false;
+    }
   }
 
   function openGoalModal(year, currentTarget) {
@@ -1427,7 +1432,7 @@
   const ratingNumber = new Intl.NumberFormat("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
   function readingPercent(b) {
-    const value = b.diary_percent ?? b.kobo_percent_read;
+    const value = b.reading_percent ?? b.diary_percent ?? b.kobo_percent_read;
     if (b.shelf !== "currently-reading" || value == null) return null;
     return Math.max(0, Math.min(100, Math.round(value)));
   }
@@ -3165,23 +3170,7 @@
       const year = inp?.dataset.year || String(new Date().getFullYear());
       const target = parseInt(inp?.value || "0", 10) || 0;
       try {
-        const res = await fetch("/api/goals", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ year, target }),
-        });
-        const j = await res.json().catch(() => ({}));
-        if (res.ok) {
-          state.readingGoals = j.reading_goals || {};
-          closeGoalModal();
-          renderKPIs();
-          if (state.activeView === "year") window.BookYear?.render();
-          showToast(target > 0 ? `Reto ${year} guardado: ${target} libros` : `Reto ${year} eliminado`);
-        } else {
-          showToast(j.error || "No se pudo guardar el reto");
-        }
-      } catch (_) {
-        showToast("Error de red al guardar el reto");
+        if (await saveGoal(year, target)) closeGoalModal();
       } finally {
         if (subBtn) subBtn.disabled = false;
       }
