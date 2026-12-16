@@ -28,5 +28,6 @@ Registro de lecturas: el orden importa (#16 es la base).
 ## Más adelante / bloqueado
 - #22 Listas personales (antes de #1 Tier List)
 - #24 Avisos de contenido
+- #29 Integración con Todostuslibros.com (acceso rápido para comprar libros)
 - #28 Círculo social (requiere almacenamiento compartido entre usuarios)
 - #11 Compatibilidad con desconocidos (necesita masa crítica de usuarios)
