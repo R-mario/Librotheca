@@ -12,6 +12,12 @@
 - Los pendientes viven en **GitHub Issues** (`gh issue list`), no en un TODO. El orden está en `ROADMAP.md`, lo terminado en `CHANGELOG.md` y lo descartado o decidido en `docs/decisiones.md`.
 - Al terminar una tarea: cerrar el issue (`Closes #N` en el commit) y añadir una línea a `CHANGELOG.md`. Las ideas nuevas se abren como issue con etiquetas de prioridad (`prio:*`) y de área.
 
+## Git, worktrees y sincronización de ramas
+
+- **Prohibido el cherry-pick entre `main` y `rediseno-nivola`.** Para llevar cambios de `main` al rediseño, hacer `git merge main` desde el worktree `/home/mario/Librotheca-nivola`. El cherry-pick duplica commits con hashes distintos, ensucia el historial y provoca conflictos artificiales en el merge final.
+- **Dirección de sincronización:** mientras Nivola esté en desarrollo, `main` → `rediseno-nivola`, a menudo y en pequeño. `rediseno-nivola` → `main` solo al cerrar un hito aprobado (fin de fase, tests en verde y revisión), preferiblemente como PR.
+- **Sin rebase** de `rediseno-nivola` una vez publicada: usar merge. Antes de sincronizar, ambos worktrees deben estar limpios (commit o stash de lo pendiente).
+
 ## Verificación en navegador
 
 - **Playwright + Chromium** están instalados en el usuario para `python3` (sin necesidad de entorno virtual): puedes ejecutar `python3 tests/verify_ui.py` o scripts puntuales con `playwright.sync_api` para comprobar UI, consola, layout y capturas en headless.
