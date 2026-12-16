@@ -90,6 +90,30 @@ class TestUtilsAndConfig(unittest.TestCase):
                 os.environ["BIBLIOTECA_LECTURAS_DIR"] = orig_env
 
 
+class TestAcceptsGzip(unittest.TestCase):
+    def test_q_values(self):
+        from server import accepts_gzip
+        cases = {
+            "": False,
+            "gzip": True,
+            "GZIP": True,
+            "deflate, gzip;q=0.5": True,
+            "gzip;q=0": False,
+            "gzip; q=0.0, identity": False,
+            "gzip;q=0.000": False,
+            "*": True,
+            "*;q=0": False,
+            "gzip;q=0, *": False,
+            "br, *;q=0.1": True,
+            "x-gzip": True,
+            "gzip;q=abc": False,
+            "deflate, br": False,
+        }
+        for header, expected in cases.items():
+            with self.subTest(header=header):
+                self.assertEqual(accepts_gzip(header), expected)
+
+
 class TestMatchBooks(unittest.TestCase):
     def test_find_matching_book_priority_and_fuzzy(self):
         books = [
@@ -1291,6 +1315,18 @@ class TestBugFixesAndOptimizations(unittest.TestCase):
                 self.assertEqual(r.headers.get("Content-Encoding"), "gzip")
                 payload = json.loads(gzip_mod.decompress(r.read()).decode("utf-8"))
                 self.assertEqual(len(payload["books"]), 1)
+                csp = r.headers.get("Content-Security-Policy") or ""
+                self.assertIn("default-src 'self'", csp)
+                self.assertIn("frame-ancestors 'none'", csp)
+
+            # 4b. gzip;q=0 means "no gzip"
+            no_gz_req = urllib.request.Request(
+                srv.base + "/api/library",
+                headers={"Accept-Encoding": "gzip;q=0, identity"},
+            )
+            with op.open(no_gz_req, timeout=10) as r:
+                self.assertIsNone(r.headers.get("Content-Encoding"))
+                json.loads(r.read().decode("utf-8"))
 
             # 5. Versioned static URL serves immutable Cache-Control
             with op.open(srv.base + "/", timeout=10) as r:

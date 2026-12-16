@@ -512,6 +512,7 @@ window.MiLibrotecaFeatures = (function () {
     const langSel = formEl.querySelector("#ocr-lang");
     const quoteArea = formEl.querySelector('textarea[name="quote"]');
     if (!drop || !fileInput || !quoteArea) return;
+    langSel?.addEventListener("click", e => e.stopPropagation());
 
     async function processImageBlob(file) {
       if (!file) return;

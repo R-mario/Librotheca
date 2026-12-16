@@ -131,6 +131,7 @@ window.BookDive = (function () {
     bindSeedsControls();
     bindNeighborsControls();
     bindHowPanel();
+    bindAccessNotice();
     if (!state.resizeBound) {
       state.resizeBound = true;
       window.addEventListener("resize", () => {
@@ -244,6 +245,59 @@ window.BookDive = (function () {
     updateCatalogEmptyHint();
   }
 
+  /* ---------- Access errors (401/403) ---------- */
+  // Devuelve true si la respuesta es utilizable. Ante 401/403 muestra un aviso
+  // con acceso directo a entrar o crear cuenta en lugar de fallar en silencio.
+  async function checkAccess(res, action) {
+    if (res.ok) {
+      hideAccessNotice();
+      return true;
+    }
+    if (res.status === 401 || res.status === 403) {
+      const data = await res.clone().json().catch(() => ({}));
+      showAccessNotice(res.status, action, data?.error);
+    }
+    return false;
+  }
+
+  function showAccessNotice(status, action, serverMsg) {
+    const el = $("#bd-access-notice");
+    if (!el) return;
+    const accounts = window.LibraryAccounts;
+    const signedIn = Boolean(accounts?.isAuthenticated?.());
+    const msg = $("#bd-access-msg");
+    const btnRegister = $("#bd-access-register");
+    const btnLogin = $("#bd-access-login");
+    if (status === 401) {
+      msg.textContent = `Tu sesión ha caducado. Vuelve a entrar para ${action}.`;
+    } else if (!signedIn) {
+      msg.textContent = `Necesitas una cuenta para ${action}.`;
+    } else {
+      msg.textContent = serverMsg || `No tienes acceso para ${action} en esta biblioteca.`;
+    }
+    const offerAccount = status === 401 || !signedIn;
+    btnRegister.classList.toggle("hidden", !(offerAccount && status !== 401 && accounts?.canRegister?.()));
+    btnLogin.classList.toggle("hidden", !offerAccount);
+    el.classList.remove("hidden");
+  }
+
+  function hideAccessNotice() {
+    $("#bd-access-notice")?.classList.add("hidden");
+  }
+
+  function bindAccessNotice() {
+    $("#bd-access-register")?.addEventListener("click", () => window.LibraryAccounts?.openAccess?.("register"));
+    $("#bd-access-login")?.addEventListener("click", () => window.LibraryAccounts?.openAccess?.("login"));
+  }
+
+  function clearNeighbors() {
+    state.graphData = null;
+    if (state.graphChart) { state.graphChart.dispose(); state.graphChart = null; }
+    $("#bd-focal-card")?.classList.add("hidden");
+    $("#bd-neighbors-graph")?.replaceChildren();
+    $("#bd-neighbors-list")?.replaceChildren();
+  }
+
   function updateCatalogEmptyHint() {
     const el = $("#bd-catalog-empty-hint");
     if (!el) return;
@@ -298,7 +352,7 @@ window.BookDive = (function () {
     const sig = scopeParams().toString();
     try {
       const res = await fetch(`/api/bookdive/meta?${sig}`);
-      if (!res.ok) return;
+      if (!(await checkAccess(res, "explorar el catálogo"))) return;
       const data = await res.json();
       if (seq !== state.metaSeq) return;
       const prevIds = state.dimensions.map(d => d.id).join(",");
@@ -469,7 +523,7 @@ window.BookDive = (function () {
     }
     try {
       const res = await fetch(`/api/bookdive/sliders?${scopeParams(extra).toString()}`);
-      if (!res.ok) return;
+      if (!(await checkAccess(res, "buscar por características"))) return;
       const data = await res.json();
       if (seq !== state.sliderSeq) return;
       state.histograms = data.histograms || {};
@@ -530,7 +584,7 @@ window.BookDive = (function () {
     try {
       const p = new URLSearchParams({ q: (query || "").trim(), limit: "14" });
       const res = await fetch(`/api/bookdive/search?${p.toString()}`);
-      if (!res.ok) return;
+      if (!(await checkAccess(res, "buscar libros"))) return;
       const data = await res.json();
       if (seq !== state.acSeq[ddKey]) return;
       if (inputEl && document.activeElement !== inputEl) return;
@@ -626,7 +680,7 @@ window.BookDive = (function () {
         exclude_read: state.seedsExcludeRead ? "1" : "0",
         limit: 20,
       }).toString()}`);
-      if (!res.ok) return;
+      if (!(await checkAccess(res, "buscar libros parecidos"))) return;
       const data = await res.json();
       if (seq !== state.seedSeq) return;
       state.seedItems = data.items || [];
@@ -796,7 +850,10 @@ window.BookDive = (function () {
         state.focalId = "";
         return fetchNeighbors("");
       }
-      if (!res.ok) return;
+      if (!(await checkAccess(res, "ver libros parecidos"))) {
+        if (seq === state.neighborSeq && (res.status === 401 || res.status === 403)) clearNeighbors();
+        return;
+      }
       const data = await res.json();
       if (seq !== state.neighborSeq) return;
       state.graphData = data;

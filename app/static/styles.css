@@ -5066,6 +5066,18 @@ body:has(dialog[open], .center-modal:not(.hidden), .modal:not(.hidden)) { overfl
   font-size: 12.5px;
   line-height: 1.45;
 }
+.bd-access-notice:not(.hidden) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  color: var(--text);
+}
+.bd-access-actions {
+  display: inline-flex;
+  gap: 6px;
+}
 
 .bd-section-bar {
   display: flex;

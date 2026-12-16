@@ -14,7 +14,7 @@
   <link rel="preload" href="/static/vendor/fonts/newsreader-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/static/vendor/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body class="access-pending">
   <header class="topbar">
@@ -549,6 +549,13 @@
             </div>
           </div>
           <div id="bd-catalog-empty-hint" class="bd-inline-notice hidden"></div>
+          <div id="bd-access-notice" class="bd-inline-notice bd-access-notice hidden" role="status">
+            <span id="bd-access-msg"></span>
+            <span class="bd-access-actions">
+              <button type="button" class="btn-primary btn-sm hidden" id="bd-access-register">Crear cuenta</button>
+              <button type="button" class="btn-ghost btn-sm hidden" id="bd-access-login">Entrar</button>
+            </span>
+          </div>
         </div>
 
         <!-- Sub-panel 1: Sliders ("Características") -->
@@ -1788,11 +1795,11 @@
   </dialog>
 
   <script src="/static/users.js"></script>
-  <script src="/static/features.js?v=10"></script>
-  <script src="/static/bookdive.js?v=1"></script>
+  <script src="/static/features.js?v=11"></script>
+  <script src="/static/bookdive.js?v=2"></script>
   <script src="/static/analytics.js?v=4"></script>
   <script src="/static/wrapped.js"></script>
   <script src="/static/year.js"></script>
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

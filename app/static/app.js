@@ -1874,7 +1874,7 @@
                   </div>
                   <div class="muted text-xs">Toca o haz clic para subir una foto<span class="ocr-kbd-hint">, arrastra una imagen o pulsa <kbd class="kbd-key">Ctrl V</kbd></span></div>
                 </div>
-                <select id="ocr-lang" class="ocr-lang-select" onclick="event.stopPropagation()">
+                <select id="ocr-lang" class="ocr-lang-select">
                   <option value="spa+eng">ES + EN</option>
                   <option value="spa">Español</option>
                   <option value="eng">Inglés</option>

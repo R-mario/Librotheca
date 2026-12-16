@@ -63,6 +63,7 @@ def test_strict_read_only_and_hardening():
         assert hdrs.get("X-Content-Type-Options") == "nosniff"
         assert hdrs.get("X-Frame-Options") == "DENY"
         assert hdrs.get("Referrer-Policy") == "no-referrer"
+        assert "default-src 'self'" in (hdrs.get("Content-Security-Policy") or "")
         auth = json.loads(raw)
         assert auth["read_only"] is True
         assert auth["can_read"] is True
