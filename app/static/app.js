@@ -740,6 +740,7 @@
         await reloadLibrary();
       },
       getBooks: () => state.books,
+      reloadLibrary,
       showToast,
       onImported: async (isCsv, diary) => {
         if (isCsv) {
