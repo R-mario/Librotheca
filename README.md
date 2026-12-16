@@ -36,6 +36,16 @@ Después de añadir algún libro, abre **⋯ → Importar lecturas → Importar 
 
 Las citas, el diario, los controles de fuente y las estadísticas específicas se muestran según los datos disponibles. La ficha distingue la sinopsis y las valoraciones de la comunidad de tu reseña, diario, anotaciones y notas privadas.
 
+### Sincronizar Kobo o Kindle por USB
+
+Con el lector conectado y desbloqueado, abre el menú **⋯** de la barra superior y pulsa **Sincronizar Kobo o Kindle**. Librotheca busca el dispositivo en los puntos de montaje habituales, trabaja sobre una copia temporal y no modifica el lector.
+
+- **Kobo:** importa los subrayados y notas de `KoboReader.sqlite` (incluidos los cambios pendientes en WAL) y sincroniza el porcentaje leído, el tiempo de lectura y las fechas. Si el libro figura como terminado, lo pasa a **Leídos** y completa la fecha de fin, salvo que hayas editado esos campos a mano o que la lectura sea anterior al último export de Goodreads. Cada avance queda en el diario y se conserva al reconstruir la biblioteca.
+- **Kindle:** importa las citas y notas de `My Clippings.txt` o `Mis recortes.txt`. El archivo de recortes no guarda el porcentaje de lectura.
+- La sincronización omite los libros que no reconozca y no duplica anotaciones ya importadas. Añade primero tus libros a la biblioteca para que las citas puedan asociarse.
+
+En Linux se buscan `/media`, `/run/media`, `/mnt`, `/Volumes` y los montajes MTP de `gvfs`. En Windows se buscan las unidades extraíbles; los Kindle que solo exponen MTP pueden no aparecer como unidad. Si el lector se monta en otra ruta, define `BIBLIOTECA_DEVICE_ROOTS` con las rutas que quieras buscar (separadas por `:` en Linux/macOS o `;` en Windows).
+
 ## Descubrir con BookDive
 
 **Mis pendientes** ordena los libros de tu lista por leer. **Catálogo general** busca fuera de tus estanterías. Sin pendientes se abre directamente el catálogo general. Puedes buscar por autor o título, acotar por idioma, extensión o temática, explorar libros parecidos y añadir una sugerencia a tus pendientes.

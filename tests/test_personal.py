@@ -4,12 +4,14 @@ import json
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 
 from http_fixture import ROOT, TestServer, session, setup_owner
@@ -627,6 +629,120 @@ Futuro
             self.call(book, invalid, method="PATCH", status=400)
         self.call(book, {"date_read": "2024-02-29", "decimal_rating": 4.5}, method="PATCH")
         self.assertEqual(self.call("library")["analytics"]["wrapped"]["years"], ["2024"])
+
+
+class TestDeviceSync(HttpTest):
+    def setUp(self):
+        self.device_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.device_tmp.cleanup)
+        self.start(env={"BIBLIOTECA_DEVICE_ROOTS": self.device_tmp.name})
+        setup_owner(self.owner, self.base)
+        self.call("account/import-goodreads", {"csv_text": GOODREADS})
+
+    def test_sync_kobo_wal_and_kindle_clippings(self):
+        root = Path(self.device_tmp.name)
+        kobo_root = root / "KOBOeReader"
+        (kobo_root / ".kobo").mkdir(parents=True)
+        db_path = kobo_root / ".kobo" / "KoboReader.sqlite"
+        db = sqlite3.connect(db_path)
+        try:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE content(ContentID TEXT, Title TEXT, Attribution TEXT, ContentType INTEGER,
+                    ReadStatus INTEGER, ___PercentRead REAL, TimeSpentReading INTEGER, DateLastRead TEXT,
+                    WordCount INTEGER, ISBN TEXT, Publisher TEXT, Description TEXT, Language TEXT);
+                INSERT INTO content VALUES('cid-dune', 'Dune', 'Frank Herbert', 6, 2, 100.0, 36000,
+                    '2026-12-10T21:30:00Z', 100000, '9780441013593', '', '', 'es');
+                INSERT INTO content VALUES('cid-faro', 'El último faro', 'Mar Ruiz', 6, 2, 100.0, 1800,
+                    '2026-12-12T08:00:00Z', 50000, '', '', '', 'es');
+                CREATE TABLE Bookmark(BookmarkID TEXT, VolumeID TEXT, ContentID TEXT, Text TEXT, Annotation TEXT,
+                    DateCreated TEXT, DateModified TEXT, ChapterProgress REAL, Color INTEGER, Type TEXT, Hidden INTEGER);
+                INSERT INTO Bookmark VALUES('bm-1', 'cid-dune', 'cid-dune', 'Las arenas', 'Nota Kobo',
+                    '2026-12-09T10:00:00Z', '2026-12-09T10:00:00Z', 0.5, 1, 'highlight', 0);
+                INSERT INTO Bookmark VALUES('bm-hidden', 'cid-dune', 'cid-dune', 'Oculta', '',
+                    '2026-12-09T10:00:00Z', '2026-12-09T10:00:00Z', 0.5, 0, 'highlight', 1);
+                CREATE TABLE Event(ContentID TEXT, FirstOccurrence TEXT);
+                INSERT INTO Event VALUES('cid-dune', '2026-12-01T20:00:00Z');
+            """)
+            db.commit()
+            self.assertTrue(Path(str(db_path) + "-wal").exists())
+
+            docs = root / "Kindle" / "documents"
+            docs.mkdir(parents=True)
+            (docs / "My Clippings.txt").write_text(
+                "Dune (Herbert, Frank)\n- Tu subrayado en la página 57 | 2026-12-01\n\nCita Kindle\n==========\n"
+                "Dune (Herbert, Frank)\n- Tu nota en la página 58 | 2026-12-02\n\nApunte Kindle\n==========\n",
+                encoding="utf-8",
+            )
+
+            first = self.call("account/sync-devices", {})
+            by_label = {d["label"]: d for d in first["devices"]}
+            self.assertEqual(set(by_label), {"Kobo", "Kindle"})
+            self.assertEqual((by_label["Kobo"]["imported"], by_label["Kobo"]["progress"]), (1, 2))
+            self.assertEqual((by_label["Kindle"]["imported"], by_label["Kindle"]["progress"]), (2, 0))
+            self.assertEqual((first["imported"], first["progress"], first["books"]), (3, 2, 2))
+            for device in first["devices"]:
+                self.assertNotIn("error", device)
+                self.assertNotIn("db_path", device)
+                self.assertNotIn("clippings_path", device)
+
+            dune = self.call("books/goodreads:101")
+            self.assertEqual((dune["kobo_percent_read"], dune["reading_seconds"]), (100, 36000))
+            self.assertEqual(dune["date_started"], "2026-12-01")
+            self.assertEqual(dune["pages_per_hour"], 60.0)
+            self.assertEqual((dune["highlight_count"], dune["progress_count"]), (3, 1))
+            self.assertIn("kobo", dune["sources"])
+            quotes = {h["quote"]: h for h in dune["highlights"]}
+            self.assertEqual(quotes["Las arenas"]["note"], "Nota Kobo")
+            self.assertIn("Cita Kindle", quotes)
+            self.assertEqual(quotes["[Apunte personal]"]["note"], "Apunte Kindle")
+            progress = dune["progress_updates"][0]
+            self.assertEqual((progress["source"], progress["percent"], progress["page"]), ("kobo", 100, 600))
+            self.assertEqual(progress["created_at"], "2026-12-10T21:30:00")
+
+            faro = self.call("books/goodreads:102")
+            self.assertEqual((faro["shelf"], faro["date_read"], faro["kobo_percent_read"]),
+                             ("read", "2026-12-12", 100))
+            edits = json.loads((self.server.path / "manual_edits.json").read_text())
+            self.assertEqual(len(edits["manual_progress"]), 2)
+
+            second = self.call("account/sync-devices", {})
+            self.assertEqual((second["imported"], second["duplicates"], second["progress"]), (0, 3, 0))
+            self.assertEqual(json.loads((self.server.path / "manual_edits.json").read_text())["manual_progress"], edits["manual_progress"])
+            self.assertEqual(self.call("highlights?q=arenas")["total"], 1)
+        finally:
+            db.close()
+
+    def test_sync_devices_requires_write_and_same_origin(self):
+        self.call("account/sync-devices", {}, headers={"Origin": "https://otro.invalid"}, status=403)
+        self.call("account/sync-devices", {}, who=session(), status=403)
+        reader = session()
+        code = self.call("admin/invitations", {}, status=201)["invitation"]["code"]
+        self.call("auth/register", dict(READER, code=code), status=201, who=reader)
+        result = self.call("account/sync-devices", {}, who=reader)
+        self.assertEqual(result["devices"], [])
+        self.assertEqual(self.call("library", who=reader)["books"], [])
+        self.assertEqual(len(self.call("library")["books"]), 5)
+
+
+class TestDeviceSyncEmpty(HttpTest):
+    def test_no_devices_and_symlinks_are_ignored(self):
+        roots = tempfile.TemporaryDirectory()
+        self.addCleanup(roots.cleanup)
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.start(env={"BIBLIOTECA_DEVICE_ROOTS": roots.name})
+        setup_owner(self.owner, self.base)
+        self.call("account/import-goodreads", {"csv_text": GOODREADS})
+        device = Path(outside.name) / "Kobo"
+        (device / ".kobo").mkdir(parents=True)
+        (device / ".kobo" / "KoboReader.sqlite").write_bytes(b"SQLite format 3\0" + b"0" * 100)
+        Path(roots.name, "Kobo").symlink_to(device, target_is_directory=True)
+        result = self.call("account/sync-devices", {})
+        self.assertEqual(result["devices"], [])
+        self.assertEqual((result["imported"], result["progress"]), (0, 0))
+        self.assertIn("No se encontró", result["message"])
 
 
 if __name__ == "__main__":

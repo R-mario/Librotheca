@@ -72,6 +72,7 @@ from bookdive import (  # noqa: E402
     search_by_sliders,
 )
 from cover_fetcher import fetch_cover_for_book, file_md5, is_cover_missing_or_placeholder  # noqa: E402
+from device_sync import sync_devices  # noqa: E402
 from enrich_ratings import HC_STATUS_MAP, fetch_hardcover_my_library, get_hardcover_token, hc_graphql  # noqa: E402
 from goodreads_fetch import (  # noqa: E402
     fetch_synopsis_for_book,
@@ -2559,6 +2560,25 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": str(exc)}, 400)
             except (OSError, sqlite3.Error):
                 return self._send_json({"error": "No se pudieron guardar las anotaciones."}, 500)
+            finally:
+                conn.close()
+
+        if path == "/api/account/sync-devices":
+            body = self._read_json_or_400()
+            if body is None:
+                return
+            ctx, _ = self._resolve_library_context(for_write=True)
+            conn = _conn(ctx)
+            try:
+                result = sync_devices(conn, ctx)
+                for book_id in result.pop("touched_ids", []):
+                    _sync_book_markdown_from_db(conn, book_id, ctx=ctx)
+                _invalidate_caches(ctx["db_path"])
+                return self._send_json({"ok": True, **result})
+            except ValueError as exc:
+                return self._send_json({"error": str(exc)}, 400)
+            except (OSError, sqlite3.Error):
+                return self._send_json({"error": "No se pudo sincronizar el lector."}, 500)
             finally:
                 conn.close()
 

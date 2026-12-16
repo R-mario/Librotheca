@@ -15,7 +15,7 @@ from catalog import plain
 from ingest_goodreads_gdpr import _clean_utc_ts, _extract_book_title_from_activity, _parse_progress_marker
 from ingest_gpb import GPBHtmlParser
 from library_import import csv_rows
-from utils import (COLOR_MAP_HEX, KOBO_COLOR_MAP, norm_text,
+from utils import (COLOR_MAP_HEX, KOBO_COLOR_MAP, clean_isbn, norm_text,
                    norm_title_core, parse_human_date, stable_id, update_json)
 
 MAX_UPLOAD = 48 * 1024 * 1024
@@ -184,12 +184,35 @@ def _same_author(author, other):
     return a[-1] == b[-1] and a[0][0] == b[0][0]
 
 
-def _resolve_book(row, lookup, books):
+def build_book_index(conn):
+    lookup = defaultdict(set)
+    books = {}
+    for book in conn.execute("SELECT id, title, original_title, author, goodreads_id, isbn, isbn13, pages, shelf, kobo_percent_read, reading_seconds, date_started, date_read, sources FROM books"):
+        books[book["id"]] = book
+        for field in ("title", "original_title"):
+            for key in (plain(book[field]), norm_text(book[field]), norm_title_core(book[field])):
+                if key:
+                    lookup[key].add(book["id"])
+        if book["goodreads_id"]:
+            lookup["gr:" + str(book["goodreads_id"])].add(book["id"])
+        for field in ("isbn", "isbn13"):
+            key = clean_isbn(book[field] or "")
+            if key:
+                lookup["isbn:" + key].add(book["id"])
+    return lookup, books
+
+
+def resolve_book(row, lookup, books):
     gr_id = row.get("goodreads_id")
     if gr_id:
         candidates = lookup.get("gr:" + gr_id, set())
         if candidates:
             return next(iter(candidates)) if len(candidates) == 1 else None
+    isbn = clean_isbn(row.get("isbn") or "")
+    if isbn:
+        candidates = lookup.get("isbn:" + isbn, set())
+        if len(candidates) == 1:
+            return next(iter(candidates))
     for title in (row.get("title"), row.get("alt_title")):
         for key in (plain(title), norm_text(title), norm_title_core(title)):
             candidates = {bid for bid in lookup.get(key, ())
@@ -199,19 +222,10 @@ def _resolve_book(row, lookup, books):
     return None
 
 
-def import_annotations(conn, ctx, raw, source, book_id="", preview=False):
+def import_annotations(conn, ctx, raw, source, book_id="", preview=False, allow_empty=False):
     if not raw:
         raise ValueError("El archivo está vacío.")
-    lookup = defaultdict(set)
-    books = {}
-    for book in conn.execute("SELECT id, title, original_title, author, goodreads_id, pages, sources FROM books"):
-        books[book["id"]] = book
-        for field in ("title", "original_title"):
-            for key in (plain(book[field]), norm_text(book[field]), norm_title_core(book[field])):
-                if key:
-                    lookup[key].add(book["id"])
-        if book["goodreads_id"]:
-            lookup["gr:" + str(book["goodreads_id"])].add(book["id"])
+    lookup, books = build_book_index(conn)
     if book_id and book_id not in books:
         raise ValueError("Elige un libro de tu biblioteca.")
     if not books:
@@ -238,7 +252,7 @@ def import_annotations(conn, ctx, raw, source, book_id="", preview=False):
                     volumes.add(key)
                 if len(volumes) > 1:
                     raise ValueError("El archivo incluye varios libros. Elige «Detectar por título».")
-            bid = book_id or _resolve_book(row, lookup, books)
+            bid = book_id or resolve_book(row, lookup, books)
             if not bid:
                 skipped += 1
                 if len(unmatched) < 5:
@@ -274,6 +288,9 @@ def import_annotations(conn, ctx, raw, source, book_id="", preview=False):
     except (zipfile.BadZipFile, zlib.error, EOFError, csv.Error, json.JSONDecodeError, AttributeError, TypeError, RecursionError, RuntimeError) as exc:
         raise ValueError("No se pudo leer el archivo. Comprueba el formato seleccionado.") from exc
     if not count:
+        if allow_empty:
+            return {"imported": 0, "skipped": skipped, "duplicates": 0, "unmatched": sorted(unmatched),
+                    "books": 0, "book_ids": [], "total": 0, "diary": diary}
         raise ValueError("No encontramos anotaciones en este archivo. Comprueba el formato.")
     if not preview:
         conn.execute("BEGIN IMMEDIATE")
@@ -309,5 +326,7 @@ def import_annotations(conn, ctx, raw, source, book_id="", preview=False):
         if ctx["is_primary"]:
             key_name = "manual_progress" if diary else "manual_highlights"
             update_json(ctx["manual_edits_path"], dict, lambda e: e.setdefault(key_name, []).extend(additions))
+    elif not preview:
+        conn.commit()
     return {"imported": len(additions), "skipped": skipped, "duplicates": duplicates, "unmatched": sorted(unmatched),
-            "books": len(touched), "total": count, "diary": diary}
+            "books": len(touched), "book_ids": sorted(touched), "total": count, "diary": diary}

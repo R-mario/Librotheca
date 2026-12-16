@@ -659,6 +659,48 @@ window.LibraryAccounts = (() => {
       $("#annotation-file").value = "";
     };
     source.onchange = resetSource;
+    const syncBtn = $("#btn-device-sync");
+    if (syncBtn) {
+      const syncText = syncBtn.querySelector(".menu-item-label") || syncBtn;
+      const syncLabelText = syncText.textContent;
+      syncBtn.onclick = async () => {
+        if (syncBtn.disabled) return;
+        syncBtn.disabled = true;
+        syncText.textContent = "Buscando lector…";
+        try {
+          const result = await api("/api/account/sync-devices", {});
+          const devices = result.devices || [];
+          if (!devices.length) {
+            ctx.showToast(result.message || "No se encontró ningún lector conectado por USB.");
+            return;
+          }
+          const parts = devices.map(device => {
+            if (device.error) return `${device.label}: ${device.error}`;
+            const bits = [];
+            if (device.imported) bits.push(quantity(device.imported, "anotación", "anotaciones"));
+            if (device.progress) bits.push(quantity(device.progress, "avance", "avances"));
+            if (device.unmatched?.length) bits.push("sin coincidencia: " + device.unmatched.join(", "));
+            if (!bits.length && device.books) bits.push(quantity(device.books, "libro actualizado", "libros actualizados"));
+            return `${device.label}: ${bits.length ? bits.join(", ") : "sin novedades"}`;
+          });
+          if (result.imported || result.progress || result.books) {
+            try {
+              if (ctx.reloadLibrary) await ctx.reloadLibrary();
+              else await ctx.onImported(false, false);
+            } catch (_) {
+              ctx.showToast("Sincronizado, pero no se pudo recargar la biblioteca");
+              return;
+            }
+          }
+          ctx.showToast(parts.join(" · "));
+        } catch (error) {
+          ctx.showToast(error.message || "No se pudo sincronizar el lector");
+        } finally {
+          syncBtn.disabled = false;
+          syncText.textContent = syncLabelText;
+        }
+      };
+    }
     $("#btn-import").onclick = $("#welcome-import").onclick = () => {
       const books = ctx.getBooks();
       book.replaceChildren(new Option("Detectar por título", ""), ...[...books].sort((a,b) => a.title.localeCompare(b.title, "es"))
