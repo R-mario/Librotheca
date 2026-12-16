@@ -8,7 +8,7 @@ import threading
 import time
 from collections import defaultdict
 
-SESSION_COOKIE_NAME = "ml_session"
+SESSION_COOKIE_NAME = (os.environ.get("BIBLIOTECA_SESSION_COOKIE") or "").strip() or "ml_session"
 SESSION_TTL_SECONDS = 30 * 24 * 3600
 LOGIN_RATE_WINDOW_SECONDS = 300
 LOGIN_RATE_MAX_FAILURES = 8
